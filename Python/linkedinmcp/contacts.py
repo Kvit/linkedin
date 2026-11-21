@@ -79,7 +79,7 @@ _REPORT_FIELDS = (
 _ROW_FIELDS = (
     "firstName", "lastName", "industry", "function", "seniority",
     "pipeline_stage", "pipeline_reason", "sent_total", "replied_total",
-    "last_sent_date", "last_reply_date", "handling", "profileUrl",
+    "last_sent_date", "last_reply_date", "handling", "profileUrl", "linkedin_starred",
 )
 
 #: What `list_contacts` asks `extracted` for: `fullName` (`_name`) and both
@@ -130,9 +130,10 @@ def _name(analysis: dict, extracted: dict) -> str | None:
 
 def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
     """The shape `list_contacts` returns per contact, and the base every
-    `get_contact` row extends with a few more keys.
+    `get_contact` row extends with a few more keys. `starred: true` is added
+    only for a contact whose LinkedIn conversation is starred (`stars.py`).
     """
-    return {
+    row = {
         "doc_id": doc_id,
         "name": _name(analysis, extracted),
         "headline": headline(extracted),
@@ -148,6 +149,9 @@ def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
         "handling": analysis.get("handling"),
         "profile_url": analysis.get("profileUrl") or f"https://www.linkedin.com/in/{doc_id}",
     }
+    if analysis.get("linkedin_starred") is True:
+        row["starred"] = True
+    return row
 
 
 def _local_midnight(value, tz: str) -> datetime:
@@ -212,7 +216,7 @@ def _replied_after(analysis: dict, sent_at: datetime) -> bool:
 
 def list_contacts(
     db, settings, now, *, stage=None, industry=None, since=None, needs_touch=False, limit=25,
-    tags=None, replied=None, opened_document=False,
+    tags=None, replied=None, opened_document=False, starred=False,
 ) -> list[dict]:
     """Contact rows, newest activity first, at most `limit` (clamped 1..100).
 
@@ -239,6 +243,9 @@ def list_contacts(
     first. Every row of a contact with a counted open adds
     `last_document_open_at` and `last_opened_document`.
 
+    `starred` keeps the contacts marked `linkedin_starred` by the last
+    `stars.get_stars` read.
+
     `since` accepts a `date`, a `datetime` (time-of-day ignored) or an ISO
     date string, and means local midnight of that date in `settings.tz`. A
     contact with no `last_reply_date` never matches an explicit `since`.
@@ -263,6 +270,9 @@ def list_contacts(
     elif opened_document:
         queries = []
         primary = "opened"
+    elif starred:
+        queries = [collection.where(filter=FieldFilter("linkedin_starred", "==", True))]
+        primary = "starred"
     elif stage is not None:
         queries = [collection.where(filter=FieldFilter("pipeline_stage", "==", stage))]
         primary = "stage"
@@ -293,6 +303,8 @@ def list_contacts(
         found = {snapshot.id: snapshot.to_dict() or {} for query in queries for snapshot in query.select(fields).stream()}
         rows = list(found.items())
 
+    if starred and primary != "starred":
+        rows = [(doc_id, data) for doc_id, data in rows if data.get("linkedin_starred") is True]
     if stage is not None and primary != "stage":
         rows = [(doc_id, data) for doc_id, data in rows if data.get("pipeline_stage") == stage]
     if industry is not None and primary != "industry":

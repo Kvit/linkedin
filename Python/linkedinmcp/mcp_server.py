@@ -1,6 +1,6 @@
 """The MCP server the Claude agent connects to.
 
-Thirty-three tools, following the user's outreach process (MCP v2 design,
+Thirty-seven tools, following the user's outreach process (MCP v2 design,
 `docs/superpowers/specs/2026-09-11-mcp-process-tools-design.md`, and
 `2026-09-14-send-messages-design.md`):
 
@@ -11,14 +11,15 @@ Thirty-three tools, following the user's outreach process (MCP v2 design,
   (`send-intros.ipynb`) and `send_messages` (Phase E's sending). Each
   starts a job (`monitor.py`) and returns its id at once; `get_job` follows
   it. The agent decides when to run them: nothing runs on a schedule;
-- `get_status` and ten read-only tools over contacts, their conversations,
+- `get_status` and twelve read-only tools over contacts, their conversations,
   their LinkedIn activity (`lib.get_activity`), the outbound queue, the
-  decision inbox, job runs and jobs (`get_job`);
-- eight agent-side write tools -- `send_follow_up`, `send_reply`,
+  decision inbox, job runs, jobs (`get_job`) and documents;
+- ten agent-side write tools -- `send_follow_up`, `send_reply`,
   `cancel_queued`, `set_handling`, `ask_user`, `mark_decision_applied`,
-  `update_suggested_message`, `comment_on_post` -- safe for an agent to call,
-  since every send stays behind the guards (a live comment posts at once,
-  under its own daily cap);
+  `update_suggested_message`, `comment_on_post`, `create_document_links`,
+  `get_starred_conversations` -- safe for an agent to call, since every send
+  stays behind the guards (a live comment posts at once, under its own daily
+  cap; `get_starred_conversations` only reads LinkedIn and marks contacts);
 - eight human-side tools -- `answer_decision`, `approve_queued`,
   `reject_queued`, `pause`, `resume`, `clear_writes_block`,
   `set_require_approval`, `clear_handling` -- meant for a session a person
@@ -30,7 +31,8 @@ Four prompts script the agent's workflows (`new_contacts`, `new_messages`,
 `workflow://{name}`, and the server instructions name them. All three come
 from `workflows.py` (spec `2026-09-19-agent-workflows-design.md`).
 
-Only the process steps' jobs talk to LinkedIn. A queued message is sent
+Only the process steps' jobs, a live `comment_on_post` and
+`get_starred_conversations` (one read of the chat list) talk to LinkedIn. A queued message is sent
 later, by `send_messages`, which runs every guard again right before each
 send (the tick's send code, `jobs._tick_holding_lease`). The agent can hold
 a contact back (`set_handling`) but never lift a hold: `clear_handling` is human-side
@@ -326,6 +328,7 @@ def list_contacts(
     tags: list[str] | None = None,
     replied: bool | None = None,
     opened_document: bool = False,
+    starred: bool = False,
 ) -> dict[str, Any]:
     """List contacts from the `analysis` collection, most recently active
     first (the later of when they last replied and when they were last
@@ -355,6 +358,10 @@ def list_contacts(
     first: the follow-up list for documents. A row of a contact who opened a
     document adds `last_document_open_at` and `last_opened_document`.
 
+    `starred` keeps the contacts whose LinkedIn conversation is starred, as of
+    the last `get_starred_conversations` call; a starred contact's row adds
+    `starred: true`.
+
     Returns `{"contacts": [...], "count": n}`, or `{"ok": false, "reason":
     "invalid_since"}` when `since` is not a valid ISO date (`invalid` for bad
     `tags`, or `replied` without them). Every contact row holds only
@@ -374,11 +381,51 @@ def list_contacts(
         rows = contacts.list_contacts(
             db, settings, now, stage=stage, industry=industry, since=since,
             needs_touch=needs_touch, limit=limit, tags=cleaned_tags or None, replied=replied,
-            opened_document=opened_document,
+            opened_document=opened_document, starred=starred,
         )
     except ValueError:
         return {"ok": False, "reason": "invalid_since"}
     return {"contacts": rows, "count": len(rows)}
+
+
+@mcp.tool
+def get_starred_conversations() -> dict[str, Any]:
+    """Read which LinkedIn conversations are starred now and list those
+    contacts. LinkedIn stars a whole conversation, not a message. Unipile
+    reports the star as the chat's `pinned` field (1 = starred): LinkedIn has
+    no pin, so `pinned` is the star. Unipile cannot filter on it, so each
+    call reads the full chat list (about 4 s).
+
+    Each starred chat is matched to a contact through the stored messages.
+    The call sets `linkedin_starred` on the contact (true when starred, false
+    when unstarred since), the same mark as the contacts webapp's My Stars
+    button. `list_contacts(starred=true)` and the `starred` flag on contact
+    rows read that mark as of the last call.
+
+    Returns `starred` (starred conversations in LinkedIn), `unmatched`
+    (starred conversations with no contact: no stored messages or no
+    `analysis` document; `sync_messages` stores missing messages), `added`
+    and `removed` (doc ids marked and cleared by this call), `contacts` (the
+    starred contacts' `list_contacts` rows, most recently active first, at
+    most 100) and `count`. Returns `{"ok": false, "reason": "linkedin_error",
+    "detail"}` when the chat read fails; nothing is changed then.
+    """
+    from linkedinmcp import stars  # imports `messages_sync`, which is heavy
+
+    db = clients.firestore_client()
+    client = clients.unipile_client()
+    try:
+        found = stars.get_stars(db, client)
+    except unipile_errors.UnipileError as error:
+        return {"ok": False, "reason": "linkedin_error", "detail": f"{error.__class__.__name__}: {error.title}"}
+    finally:
+        client.close()
+    rows = contacts.list_contacts(db, cfg.get_settings(), clock.utcnow(), starred=True, limit=100)
+    return {
+        "starred": found["starred"], "unmatched": found["unmatched"],
+        "added": found["added"], "removed": found["removed"],
+        "contacts": rows, "count": len(rows),
+    }
 
 
 @mcp.tool

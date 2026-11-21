@@ -1,7 +1,11 @@
 """LinkedIn's starred conversations, marked on the contacts in `analysis`.
 
 LinkedIn stars a conversation, not a message, and Unipile lists it as the
-chat's `pinned` field (1 for starred). `GET /api/v1/chats` has no filter for
+chat's `pinned` field (1 for starred). LinkedIn has no pin, so `pinned` is
+the star; this service calls it `starred` everywhere (MCP tool
+`get_starred_conversations`, `list_contacts(starred=...)`, the webapp's My
+Stars). Confirmed live 2026-09-17: starring one conversation in LinkedIn
+turned its chat from `pinned: 0` to `1`. `GET /api/v1/chats` has no filter for
 it, no webhook event reports a change, and starring leaves the chat's
 `timestamp` alone, so every call reads the whole chat list: 14 requests at
 250 chats a page, 3 to 4 seconds for 3,350 chats (2026-09-17).

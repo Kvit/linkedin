@@ -34,7 +34,7 @@ is still running.
 
 - [Where things stand](#where-things-stand)
 - [A normal day](#a-normal-day)
-- [The 36 tools, and when to reach for each](#the-36-tools-and-when-to-reach-for-each)
+- [The 37 tools, and when to reach for each](#the-37-tools-and-when-to-reach-for-each)
 - [Connecting to it](#connecting-to-it)
 - [When something stops](#when-something-stops)
 - [Settings you might change](#settings-you-might-change)
@@ -49,7 +49,7 @@ is still running.
 ## Where things stand
 
 **Everything is built, and a session drives it.** The send path, the load of
-new connections and MCP v2 (36 tools, the six process steps running as jobs)
+new connections and MCP v2 (37 tools, the six process steps running as jobs)
 all exist, are tested and have been verified against the live service. The
 design notes behind them are
 `docs/superpowers/specs/2026-09-09-outreach-agent-design.md` (the service),
@@ -183,6 +183,7 @@ read-only calls.
 
 | Version | Revision | What it changed |
 |---|---|---|
+| `v2.10.0` | `linkedin-outreach-00035-mj6` | Deployed 2026-11-21. `get_starred_conversations()`: reads which LinkedIn conversations are starred (Unipile chat `pinned: 1`; LinkedIn has no pin), sets `analysis.linkedin_starred` as the webapp's My Stars does (`stars.get_stars`), and returns the starred contacts' list rows. `list_contacts(starred=true)` filters on that mark, and a starred contact's row in `list_contacts` and `get_contact` adds `starred: true`. Checked live over HTTP: 37 tools; one call took 5.1 s and returned 71 starred conversations, 69 contacts, 2 unmatched, nothing added or removed; `list_contacts(starred=true)` returned the same 69 doc ids; 4 of the 25 rows of an unfiltered `list_contacts` carried `starred: true`. Built from commit 297f886 plus this change. |
 | `v2.9.4` | `linkedin-outreach-00034-794` | Deployed 2026-11-10. Reads follow redirects (`lib/unipile/transport.py`, `Transport.get`); writes do not. Unipile answers a profile slug with non-ASCII characters (`®`, accents, Cyrillic, emoji) with HTTP 301 to the same path plus `/`, which the client raised as `UnipileError`, so every such profile was marked `failed` after 3 attempts. The 11 `failed` fetch-queue entries, all non-ASCII, were reset to `queued` by hand. Checked live: two `get_contacts` runs stored all 11 (1 + 10), none failed; `fetch_queue` then held 0 `failed`. 36 tools. Built from commit 32c41c9 plus uncommitted changes. |
 | `v2.9.3` | `linkedin-outreach-00033-zj8` | Deployed 2026-11-10. `get_contacts` marks `stored` every `queued` fetch-queue entry whose profile is already in `extracted`, with no profile view, and reports the count as `already_stored`. Before this, only `tick` closed such entries, and no `tick` had run since 2026-09-14. Checked live: one `get_contacts(days=0, max_profiles=0, dry_run=false)` marked 598 entries in 2 min 40 s; `fetch_queue.queued` went from 606 to 8. 36 tools. Built from commit 32c41c9 plus uncommitted changes. |
 | `v2.9.2` | `linkedin-outreach-00032-w8t` | Deployed 2026-11-10. `email_html` shows the full address: `<span>https://</span>info.paypredict<span>.net</span>/d/<id>`, read by the recipient as `https://info.paypredict.net/d/<id>` in plain text. Checked in the deployed image. 36 tools. Built from commit 7f0da5b plus the uncommitted Stage 3 changes. |
@@ -271,7 +272,7 @@ four. Spec: `docs/superpowers/specs/2026-09-19-agent-workflows-design.md`.
 | `comment_on_posts(days=7, limit=10, live=false)` | the summary's `needs_comment` rows, then a comment draft per post (posted at once with `live=true`); drafts are posted when you say send |
 | `suggest_messages(days=14, not_messaged_days=30, limit=10)` | the summary's `not_messaged_days` rows, each contact's activity, then `update_suggested_message` drafts for the Suggested screen |
 
-## The 36 tools, and when to reach for each
+## The 37 tools, and when to reach for each
 
 Every signature below is the real one, defaults included. Three things hold for
 all of them:
@@ -299,7 +300,7 @@ decision inbox and the fetch queue.
 
 ### Reading contacts
 
-**`list_contacts(stage=None, industry=None, since=None, needs_touch=False, limit=25, tags=None, replied=None, opened_document=False)`**
+**`list_contacts(stage=None, industry=None, since=None, needs_touch=False, limit=25, tags=None, replied=None, opened_document=False, starred=False)`**
 The working list: contacts most recently active first, where "active" is the
 later of when they last replied and when you last messaged them. `stage` is the
 pipeline stage (`prospect`, `lead`, `soft_no`, `reject`, `not_relevant`,
@@ -315,13 +316,31 @@ last LinkedIn message and have not replied since, at any stage and with no wait,
 not held and with nothing queued, newest open first. The service sees LinkedIn
 messages only, so a contact who answered by email stays on it until you set the
 handling. A row of a contact with an open adds `last_document_open_at` and
-`last_opened_document`. `limit` is capped at 100.
+`last_opened_document`. `starred=True` keeps the contacts whose LinkedIn
+conversation is starred, as of the last `get_starred_conversations` call; a
+starred contact's row adds `starred: true`. `limit` is capped at 100.
 
 **`get_contact(doc_id, full=False)`**
 One contact in full before you write to them: everything the list shows, plus
 when they were last classified, when an intro went out, their last 10 queue
 items, and the profile summary -- truncated to 4,000 characters unless
 `full=True`. `doc_id` is the LinkedIn slug.
+
+**`get_starred_conversations()`**
+The contacts whose LinkedIn conversation you starred, read from LinkedIn now.
+LinkedIn stars a whole conversation, not a message. Unipile shows the star as
+the chat's `pinned` field (`1` = starred). LinkedIn has no pin, so `pinned` is
+the star, and this service calls it `starred` everywhere. Unipile cannot filter
+on `pinned` and sends no event when it changes, so each call reads the whole
+chat list: 14 requests, about 4 s for 3,350 chats (2026-09-17). Each starred
+chat is matched to a contact through the stored messages, and the call sets
+`analysis.linkedin_starred` (`true` on starred, `false` on contacts unstarred
+since) -- the same mark as the contacts webapp's My Stars button
+(`stars.py`). Returns `starred`, `unmatched` (starred chats with no stored
+messages or no `analysis` document; `sync_messages` stores missing messages),
+`added` and `removed` (doc ids), and `contacts`, the starred contacts' list
+rows (at most 100). A failed chat read answers `linkedin_error` and changes
+nothing.
 
 **`get_conversation(doc_id)`**
 The whole message history with one contact as a single dated transcript, oldest
@@ -654,7 +673,7 @@ Every client needs the same two values:
 | **Key** | `OUTREACH_API_KEY` in `Python/.env`. |
 
 The key goes in one of exactly two headers: `x-api-key: <key>`, or
-`Authorization: Bearer <key>`. `tools/list` returns exactly 36 tools, `prompts/list` the four
+`Authorization: Bearer <key>`. `tools/list` returns exactly 37 tools, `prompts/list` the four
 workflows. **A
 connector keeps the tool list it read when it connected** -- after a deploy that
 adds or renames tools, reconnect it.
@@ -1001,11 +1020,11 @@ linkedinmcp/
   link_page.html    the 404 page a recipient sees (link_logo.jpg is embedded in it)
   fetch_queue.py    fetch_queue: the daily-connections-to-fetch queue
   fetching.py       fetch_one()/preview(): one profile per idle tick
-  stars.py          get_stars(): LinkedIn's starred conversations, marked on analysis
+  stars.py          get_stars(): LinkedIn's starred conversations (Unipile chat `pinned`), marked on analysis
   jobs.py           sync(), daily(), tick(), plan_intros(), handle_unipile_webhook()
   steps.py          the six process steps the MCP tools start as jobs
   monitor.py        the job monitor: start, run, follow; Cloud Tasks executor
-  mcp_server.py     the FastMCP server and its 36 tools
+  mcp_server.py     the FastMCP server and its 37 tools
   workflows.py      the four workflow prompts, workflow:// resources and server instructions
   run_jobs.py       the CLI, and the run() the HTTP endpoint shares with it
   Dockerfile        the container image
@@ -1334,7 +1353,7 @@ uv run pytest tests/linkedinmcp
 | `test_app.py` | 37 | Every row of the endpoint table, `/mcp` served without a redirect and still behind the key, `/jobs/*` and `/webhooks/unipile` auth and routing, and that no route ends in `z`. |
 | `test_clients.py` | 3 | Each client factory returns a fresh instance per call. |
 | `test_clock.py` | 3 | UTC "now", local-date conversion, and naive-input rejection. |
-| `test_mcp_server.py` | 183 | All 36 tools, the prompts and the instructions: happy paths, refusal shapes and reason codes, the chat the queueing tools choose and a message without `due_at` being due now, a process step's job followed by `get_job`, campaign tags stored and found again, and that nothing ever returns an email or phone field. |
+| `test_mcp_server.py` | 185 | All 37 tools, the prompts and the instructions: happy paths, refusal shapes and reason codes, the chat the queueing tools choose and a message without `due_at` being due now, a process step's job followed by `get_job`, campaign tags stored and found again, and that nothing ever returns an email or phone field. |
 | `test_monitor.py` | 8 | A job runs once and reports its result, a live step refuses a second start until its job goes quiet, a running job hands its lock to its successor, a failed job frees its lock and raises the alert, a job taken for lost stops at its next report and keeps that record. |
 | `test_steps.py` | 16 | Each process step: a dry run spends nothing, settings narrow the run, the day's intro cap holds, `get_contacts` fetches only the connections it listed and closes queue entries already stored, `send_intro` says when writes are blocked; `send_messages` sends what is due a wait apart, stops at its limit, on a pause and on an unknown send, and starts the next job near its time limit. |
 | `test_state.py` | 37 | Every `RuntimeState` method, including lease and throttle-back-off contention, and the lease length. |

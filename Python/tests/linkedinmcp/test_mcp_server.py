@@ -48,10 +48,13 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from lib.unipile import errors as unipile_errors
 from linkedinmcp import clients, clock, decisions, documents, fetch_queue, guards, mcp_server, monitor, queue
 from tests.linkedinmcp.fake_firestore import FakeFirestore
 from tests.linkedinmcp.fake_storage import FakeStorage
-from tests.linkedinmcp.fake_unipile import FakeUnipile, relation, seed_contact, seed_item, seed_message, store_snapshot
+from tests.linkedinmcp.fake_unipile import (
+    FakeUnipile, chat, provider_id_of, relation, seed_contact, seed_item, seed_message, store_snapshot,
+)
 
 #: Deliberately unlike every default in `OutreachSettings`, so a hard-coded
 #: cap in the tool cannot accidentally match.
@@ -184,7 +187,7 @@ READ_TOOLS = frozenset({
 #: `send_follow_up` and `send_reply`, MCP v2).
 AGENT_WRITE_TOOLS = frozenset({
     "send_follow_up", "send_reply", "cancel_queued", "set_handling", "ask_user", "mark_decision_applied",
-    "update_suggested_message", "comment_on_post", "create_document_links",
+    "update_suggested_message", "comment_on_post", "create_document_links", "get_starred_conversations",
 })
 
 #: The human-side tools (task 2g; `clear_handling` by ruling P2-25): only ever
@@ -203,18 +206,19 @@ PROCESS_TOOLS = frozenset({
 
 @pytest.mark.anyio
 async def test_tool_set_is_exact(env, fake_db):
-    """The service exposes exactly thirty-six tools: `get_status` and twelve
-    read-only tools, nine agent-side write tools, eight human-side tools and
+    """The service exposes exactly thirty-seven tools: `get_status` and twelve
+    read-only tools, ten agent-side write tools, eight human-side tools and
     the six process steps (MCP v2, `send_messages`, `contact_report` since
-    2026-09-15, the three activity tools since 2026-09-19, and the three
-    document tools since 2026-11-10). Ledger ruling P2-11: this pins the
+    2026-09-15, the three activity tools since 2026-09-19, the three
+    document tools since 2026-11-10, and `get_starred_conversations` since
+    2026-11-21). Ledger ruling P2-11: this pins the
     exact set, so a task adding a tool has to change this line and justify
     it.
     """
     async with Client(mcp_server.mcp) as client:
         tools = await client.list_tools()
     assert {tool.name for tool in tools} == READ_TOOLS | AGENT_WRITE_TOOLS | HUMAN_TOOLS | PROCESS_TOOLS
-    assert len(tools) == 36
+    assert len(tools) == 37
     assert all(tool.description for tool in tools), "every tool's docstring is what the agent reads"
 
 
@@ -1997,7 +2001,8 @@ async def test_the_four_workflows_are_prompts_and_resources_and_the_instructions
     assert all(name in instructions for name in prompts) and len(instructions) <= 2048
     touched = {"get_user_activity_summary", "fetch_user_activity", "get_job", "update_suggested_message",
                "comment_on_post", "sync_messages", "send_messages",
-               "list_documents", "create_document_links", "list_document_opens", "list_contacts"}
+               "list_documents", "create_document_links", "list_document_opens", "list_contacts",
+               "get_starred_conversations"}
     assert all(len(t.description) <= 2048 for t in tools if t.name in touched)  # Claude Code cuts at about 2 KB
 
 
@@ -2131,3 +2136,39 @@ async def test_list_document_opens_lists_opened_links_without_an_email(env, fake
     assert (await call_tool("list_document_opens", {"since": "soon"}))["reason"] == "invalid_since"
     followed = await call_tool("list_contacts", {"opened_document": True})
     assert [row["doc_id"] for row in followed["contacts"]] == ["ann"]
+
+
+# --- get_starred_conversations (LinkedIn's star = Unipile's chat `pinned`) -----
+
+
+@pytest.mark.anyio
+async def test_get_starred_conversations_marks_and_lists_the_starred_contacts(env, fake_db, monkeypatch):
+    seed_contact(fake_db, "ann", firstName="Ann")
+    seed_contact(fake_db, "bob", firstName="Bob", linkedin_starred=True)  # unstarred in LinkedIn since
+    for doc_id in ("ann", "bob"):
+        seed_message(fake_db, f"m-{doc_id}", doc_id, is_sender=1, timestamp=NOW, chat_id=f"chat-{doc_id}")
+    linkedin = FakeUnipile(chats=[chat("chat-ann", provider_id_of("ann"), pinned=1), chat("chat-bob", provider_id_of("bob"))])
+    monkeypatch.setattr(clients, "unipile_client", lambda: linkedin)
+
+    payload = await call_tool("get_starred_conversations", {})
+
+    assert (payload["starred"], payload["unmatched"], payload["added"], payload["removed"]) == (1, 0, ["ann"], ["bob"])
+    assert [(row["doc_id"], row["starred"]) for row in payload["contacts"]] == [("ann", True)]
+    assert linkedin.closed
+    listed = await call_tool("list_contacts", {"starred": True})
+    assert [row["doc_id"] for row in listed["contacts"]] == ["ann"]
+    assert "starred" not in await call_tool("get_contact", {"doc_id": "bob"})
+
+
+@pytest.mark.anyio
+async def test_get_starred_conversations_reports_a_failed_read_and_changes_nothing(env, fake_db, monkeypatch):
+    seed_contact(fake_db, "bob", firstName="Bob", linkedin_starred=True)
+    linkedin = FakeUnipile()
+    linkedin.messaging.read_errors["iter_chats"] = unipile_errors.NotFound(status=404, title="gone")
+    monkeypatch.setattr(clients, "unipile_client", lambda: linkedin)
+
+    payload = await call_tool("get_starred_conversations", {})
+
+    assert (payload["ok"], payload["reason"]) == (False, "linkedin_error")
+    assert fake_db.collection("analysis").document("bob").get().to_dict()["linkedin_starred"] is True
+    assert linkedin.closed
