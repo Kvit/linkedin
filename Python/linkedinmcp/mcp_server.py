@@ -1597,6 +1597,54 @@ def clear_handling(doc_id: str) -> dict[str, Any]:
     return {"ok": True, "handling": None}
 
 
+@mcp.tool
+def update_contact(
+    doc_id: str,
+    handling: str | None = None,
+    industry: str | None = None,
+    function: str | None = None,
+    seniority: str | None = None,
+    pipeline_stage: str | None = None,
+) -> dict[str, Any]:
+    """HUMAN-SIDE: call only at the direction of the person driving this
+    session. Set a contact's fields as the contacts webapp's dropdowns do;
+    pass only the ones to change.
+
+    - `handling`: `none` (lifts a hold), `exclude` or `manual`. A hold also
+      cancels the contact's pending and approved queue items.
+    - `industry`, `function`, `seniority`, `pipeline_stage`: a value from
+      the classifiers' vocabulary, any case (a refusal lists them). Each is
+      marked set by hand (`hand_set`), so the classifiers keep it; a stage
+      holds until the contact writes again.
+
+    Returns `{"ok": true, "updated": {field: value}, "cancelled": <items>}`.
+    Refuses, writing nothing, with `{"ok": false, "reason": "invalid",
+    "field", "allowed"}` for a value outside the vocabulary or no field
+    given, and `{"ok": false, "reason": "not_found"}` for no such contact.
+    """
+    given = {
+        "handling": handling, "industry": industry, "function": function, "seniority": seniority,
+        "pipeline_stage": pipeline_stage,
+    }
+    allowed = contacts.field_values()
+    values = {}
+    for name, value in given.items():
+        if value is None:
+            continue
+        match = next((option for option in allowed[name] if option.lower() == value.strip().lower()), None)
+        if match is None:
+            return {"ok": False, "reason": "invalid", "field": name, "allowed": list(allowed[name])}
+        values[name] = match
+    if not values:
+        return {"ok": False, "reason": "invalid", "field": None, "allowed": list(allowed)}
+    if not _usable_id(doc_id):
+        return {"ok": False, "reason": "not_found"}
+    written = contacts.update_fields(clients.firestore_client(), doc_id, values, clock.utcnow())
+    if written is None:
+        return {"ok": False, "reason": "not_found"}
+    return {"ok": True, "updated": {name: written["update"][name] for name in values}, "cancelled": written["cancelled"]}
+
+
 # =============================================================================
 # Process steps: each starts a job (`monitor`), and `get_job` follows it
 # =============================================================================

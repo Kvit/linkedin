@@ -649,3 +649,81 @@ def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
         email = next((str(data[field]).strip() for field in EMAIL_FIELDS if str(data.get(field) or "").strip()), None)
         found[doc_id] = {"name": name, "first_name": first, "email": email}
     return found
+
+
+# --- fields a person sets ------------------------------------------------------
+
+#: The `pipeline_reason` of a stage a person set.
+HAND_REASON = "set by hand"
+
+
+def field_values() -> dict[str, tuple[str, ...]]:
+    """The fields a person may set and the values each takes, in the
+    classifiers' own vocabulary; handling `none` lifts a hold."""
+    from typing import get_args
+
+    import pipeline
+    import profiles
+    from functions import HANDLING_HOLDS
+
+    return {
+        "handling": ("none", *sorted(HANDLING_HOLDS)),
+        "industry": get_args(profiles.Industry),
+        "function": get_args(profiles.Function),
+        "seniority": get_args(profiles.Seniority),
+        "pipeline_stage": get_args(pipeline.Stage),
+    }
+
+
+def update_fields(db, doc_id: str, values: dict[str, str], now: datetime) -> dict | None:
+    """Write `values` (field -> value) to `analysis/{doc_id}` as a person
+    setting them by hand -- the contacts webapp's dropdowns and the
+    `update_contact` tool -- in one merge onto the existing document.
+
+    - `handling`: `none` clears it; a hold also cancels the contact's
+      `pending` and `approved` queue items.
+    - Every other field joins `hand_set` (with `hand_set_at`), so the
+      classifiers keep it. A stage also gets `pipeline_reason`
+      `HAND_REASON`, `pipeline_classified_at` and, when the contact has
+      written, `pipeline_message_id` of their newest message, so it holds
+      until a newer reply.
+
+    Returns `{"update": <fields written>, "cancelled": <items>}`, or `None`
+    when there is no such contact (nothing is created). Raises `ValueError`
+    naming the first field or value outside `field_values`, before any
+    write.
+    """
+    from google.cloud import firestore
+
+    allowed = field_values()
+    for name, value in values.items():
+        if name not in allowed or value not in allowed[name]:
+            raise ValueError(name)
+    reference = db.collection(ANALYSIS_COLLECTION).document(doc_id)
+    snapshot = reference.get()
+    if not snapshot.exists:
+        return None
+
+    ordered = {name: values[name] for name in allowed if name in values}
+    update: dict = {}
+    if "handling" in ordered:
+        update["handling"] = None if ordered["handling"] == "none" else ordered["handling"]
+    by_hand = [name for name in ordered if name != "handling"]
+    if by_hand:
+        stored = (snapshot.to_dict() or {}).get("hand_set")
+        hand_set = [name for name in stored if isinstance(name, str)] if isinstance(stored, list) else []
+        hand_set += [name for name in by_hand if name not in hand_set]
+        update |= {name: ordered[name] for name in by_hand}
+        update |= {"hand_set": hand_set, "hand_set_at": firestore.SERVER_TIMESTAMP}
+    if "pipeline_stage" in ordered:
+        import pipeline
+
+        update |= {"pipeline_reason": HAND_REASON, "pipeline_classified_at": firestore.SERVER_TIMESTAMP}
+        documents = pipeline.load_messages(db.collection(pipeline.MESSAGES_COLLECTION), [doc_id])
+        newest = (pipeline.build_transcripts(documents).get(doc_id) or {}).get("newest_inbound_id")
+        if newest:
+            update["pipeline_message_id"] = newest
+    reference.set(update, merge=True)
+    hold = update.get("handling")
+    cancelled = queue.cancel_for_contact(db, doc_id, f"handling set to {hold}", now) if hold else 0
+    return {"update": update, "cancelled": cancelled}

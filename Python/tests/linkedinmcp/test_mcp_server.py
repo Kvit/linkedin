@@ -194,7 +194,7 @@ AGENT_WRITE_TOOLS = frozenset({
 #: called by a person, never by an unattended agent.
 HUMAN_TOOLS = frozenset({
     "answer_decision", "approve_queued", "reject_queued", "pause", "resume",
-    "clear_writes_block", "set_require_approval", "clear_handling",
+    "clear_writes_block", "set_require_approval", "clear_handling", "update_contact",
 })
 
 #: The process steps (MCP v2, and `send_messages` since 2026-09-14): each
@@ -206,19 +206,19 @@ PROCESS_TOOLS = frozenset({
 
 @pytest.mark.anyio
 async def test_tool_set_is_exact(env, fake_db):
-    """The service exposes exactly thirty-seven tools: `get_status` and twelve
-    read-only tools, ten agent-side write tools, eight human-side tools and
+    """The service exposes exactly thirty-eight tools: `get_status` and twelve
+    read-only tools, ten agent-side write tools, nine human-side tools and
     the six process steps (MCP v2, `send_messages`, `contact_report` since
     2026-09-15, the three activity tools since 2026-09-19, the three
-    document tools since 2026-11-10, and `get_starred_conversations` since
-    2026-11-21). Ledger ruling P2-11: this pins the
+    document tools since 2026-11-10, `get_starred_conversations` since
+    2026-11-21, and `update_contact` since 2026-11-26). Ledger ruling P2-11: this pins the
     exact set, so a task adding a tool has to change this line and justify
     it.
     """
     async with Client(mcp_server.mcp) as client:
         tools = await client.list_tools()
     assert {tool.name for tool in tools} == READ_TOOLS | AGENT_WRITE_TOOLS | HUMAN_TOOLS | PROCESS_TOOLS
-    assert len(tools) == 37
+    assert len(tools) == 38
     assert all(tool.description for tool in tools), "every tool's docstring is what the agent reads"
 
 
@@ -1757,6 +1757,60 @@ async def test_clear_handling_on_a_missing_contact_creates_no_document(write_db)
     assert payload == {"ok": False, "reason": "not_found"}
     assert store_snapshot(write_db) == before
     assert stored(write_db, "analysis", "ghost") is None
+
+
+# --- update_contact ----------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_update_contact_sets_fields_as_the_webapp_dropdowns_do(write_db):
+    seed_contact(write_db, "a", firstName="Jane", pipeline_stage="prospect", hand_set=["industry"])
+    seed_message(write_db, "a-in-1", "a", is_sender=0, timestamp=WRITE_NOW - timedelta(days=1))
+    seed_item(write_db, AGENT_ITEM, "a", now=WRITE_NOW)
+
+    payload = await call_tool(
+        "update_contact", {"doc_id": "a", "handling": "manual", "pipeline_stage": "lead", "seniority": "VP"}
+    )
+
+    assert payload == {
+        "ok": True, "updated": {"handling": "manual", "seniority": "VP", "pipeline_stage": "lead"}, "cancelled": 1,
+    }
+    contact = stored(write_db, "analysis", "a")
+    assert (contact["firstName"], contact["handling"], contact["pipeline_stage"], contact["seniority"]) == (
+        "Jane", "manual", "lead", "VP")
+    assert (contact["hand_set"], contact["pipeline_reason"], contact["pipeline_message_id"]) == (
+        ["industry", "seniority", "pipeline_stage"], "set by hand", "a-in-1")
+    assert stored(write_db, "outreach_queue", AGENT_ITEM)["status"] == "cancelled"
+
+
+@pytest.mark.anyio
+async def test_update_contact_handling_none_lifts_a_hold(write_db):
+    seed_contact(write_db, "a", handling="exclude")
+
+    payload = await call_tool("update_contact", {"doc_id": "a", "handling": "none"})
+
+    assert payload == {"ok": True, "updated": {"handling": None}, "cancelled": 0}
+    assert stored(write_db, "analysis", "a") == {"handling": None}
+
+
+@pytest.mark.anyio
+async def test_update_contact_refuses_a_value_outside_the_vocabulary_and_writes_nothing(write_db):
+    seed_contact(write_db, "a", pipeline_stage="prospect")
+    before = store_snapshot(write_db)
+
+    payload = await call_tool("update_contact", {"doc_id": "a", "seniority": "VP", "pipeline_stage": "maybe"})
+    empty = await call_tool("update_contact", {"doc_id": "a"})
+
+    assert (payload["ok"], payload["reason"], payload["field"]) == (False, "invalid", "pipeline_stage")
+    assert "lead" in payload["allowed"] and (empty["ok"], empty["reason"]) == (False, "invalid")
+    assert store_snapshot(write_db) == before
+
+
+@pytest.mark.anyio
+async def test_update_contact_on_a_missing_contact_creates_no_document(write_db):
+    payload = await call_tool("update_contact", {"doc_id": "ghost", "seniority": "VP"})
+
+    assert payload == {"ok": False, "reason": "not_found"} and stored(write_db, "analysis", "ghost") is None
 
 
 # --- process steps and get_job (MCP v2) -------------------------------------------

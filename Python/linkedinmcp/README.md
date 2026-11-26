@@ -183,6 +183,8 @@ read-only calls.
 
 | Version | Revision | What it changed |
 |---|---|---|
+| `v2.12.0` | see Cloud Run | Deployed 2026-11-26. `update_contact`, a human-side tool that sets handling, industry, function, seniority and stage as the contacts webapp's dropdowns do (`contacts.update_fields`, shared with the webapp). 38 tools. |
+| `v2.11.0` | `linkedin-outreach-00037-4p4` | Deployed 2026-11-26. `send_messages(include_manual)` batch-sends the contacts webapp's approved messages (deferred to local midnight for a contact messaged today); intros and manual messages skip the link check; the link allowlist takes path entries. 37 tools. |
 | `v2.10.1` | `linkedin-outreach-00036-hll` | Deployed 2026-11-26. Dependencies only: FastMCP 4.0.5 -> 4.2.6 (`fastmcp>=4.2.6,<5`), `mcp` 2.2.0 -> 2.3.0; no code change. `initialize` reports `serverInfo.version` `4.2.6` and 1,163 characters of instructions. Checked live over HTTP: 37 tools with `x-api-key`, with Bearer and on `/mcp` without the slash; no key answers 401; 4 prompts; `workflow://new_contacts` read; `get_status` Firestore `ok`, Unipile `ok`; a dry-run `classify_stages(limit=1)` job (revision env `OUTREACH_JOB_EXECUTOR=cloud_tasks`) was claimed 0.3 s after it was queued and `succeeded` 7.6 s after start. `tests/linkedinmcp`: 1024 passed in the dev container (Python 3.14; the image runs Python 3.13). Built from commit 683863c. |
 | `v2.10.0` | `linkedin-outreach-00035-mj6` | Deployed 2026-11-21. `get_starred_conversations()`: reads which LinkedIn conversations are starred (Unipile chat `pinned: 1`; LinkedIn has no pin), sets `analysis.linkedin_starred` as the webapp's My Stars does (`stars.get_stars`), and returns the starred contacts' list rows. `list_contacts(starred=true)` filters on that mark, and a starred contact's row in `list_contacts` and `get_contact` adds `starred: true`. Checked live over HTTP: 37 tools; one call took 5.1 s and returned 71 starred conversations, 69 contacts, 2 unmatched, nothing added or removed; `list_contacts(starred=true)` returned the same 69 doc ids; 4 of the 25 rows of an unfiltered `list_contacts` carried `starred: true`. Built from commit 297f886 plus this change. |
 | `v2.9.4` | `linkedin-outreach-00034-794` | Deployed 2026-11-10. Reads follow redirects (`lib/unipile/transport.py`, `Transport.get`); writes do not. Unipile answers a profile slug with non-ASCII characters (`®`, accents, Cyrillic, emoji) with HTTP 301 to the same path plus `/`, which the client raised as `UnipileError`, so every such profile was marked `failed` after 3 attempts. The 11 `failed` fetch-queue entries, all non-ASCII, were reset to `queued` by hand. Checked live: two `get_contacts` runs stored all 11 (1 + 10), none failed; `fetch_queue` then held 0 `failed`. 36 tools. Built from commit 32c41c9 plus uncommitted changes. |
@@ -604,6 +606,15 @@ Lifts a hold `set_handling` (or a person) placed, so automated outreach may reac
 that contact again. It queues nothing itself. This is deliberately not something
 an agent can do: a stranger's message must never be able to talk an unattended
 agent into re-enabling outreach to someone you excluded.
+
+**`update_contact(doc_id, handling, industry, function, seniority, pipeline_stage)`**
+Sets any of those fields, as the contacts webapp's dropdowns do and through the
+same code (`contacts.update_fields`); pass only the ones to change. `handling`
+takes `none`, `exclude` or `manual`, and a hold cancels the contact's open
+queue items. The other fields take the classifiers' vocabulary (any case) and
+join `hand_set`, so the classifiers keep them; a stage holds until the contact
+writes again. Human-side for the same reason as `clear_handling`: it can lift a
+hold.
 
 **`pause(until, kind='sends', reason='paused by user')`**
 Stops `send_messages` until an ISO timestamp. `kind="fetches"` stops

@@ -22,9 +22,10 @@ values are the classifiers' own vocabulary: `profiles.Industry`,
 `Function` and `Seniority`, `pipeline.Stage`, and for handling `none` plus
 `functions.HANDLING_HOLDS`.
 
-- Handling is written as the service's `set_handling` and `clear_handling`
-  write it: `exclude` or `manual` also cancels the contact's `pending` and
-  `approved` queue items, and the page says how many; `none` clears it.
+- The write is `linkedinmcp.contacts.update_fields`, which the service's
+  `update_contact` tool runs too. Handling `exclude` or `manual` also
+  cancels the contact's `pending` and `approved` queue items, and the page
+  says how many; `none` clears it.
 - Industry, function, seniority and stage add their field name to
   `hand_set` and set `hand_set_at`, so the classifiers leave the value
   alone (`profiles.without_hand_set`, `pipeline.plan_pipeline`). A stage
@@ -63,7 +64,6 @@ router = APIRouter()
 
 ANALYSIS_COLLECTION = "analysis"
 FETCH_COLLECTION = "fetch_queue"
-HAND_REASON = "set by hand"
 
 #: The dropdowns, in page order: the `analysis` field, its label, and the
 #: values it offers.
@@ -230,33 +230,16 @@ def set_field(request: Request, doc_id: str, name: Annotated[str, Form()], value
     writes nothing."""
     if name not in CHOICES or value not in CHOICES[name][1]:
         raise HTTPException(status_code=400, detail="That field does not take that value.")
-    db = clients.firestore_client()
-    reference, stored = _existing(db, doc_id)
-    contacts = request.app.state.contacts
-    if name == "handling":
-        hold = None if value == projection.NONE else value
-        reference.set({"handling": hold}, merge=True)
-        contacts.patch(doc_id, handling=hold)
-        if hold is None:
-            return _back(doc_id, saved=name)
-        cancelled = queue.cancel_for_contact(db, doc_id, f"handling set to {hold}", clock.utcnow())
-        return _back(doc_id, saved=name, cancelled=cancelled)
-
-    hand_set = _hand_set(stored)
-    if name not in hand_set:
-        hand_set.append(name)
-    update = {name: value, "hand_set": hand_set, "hand_set_at": firestore.SERVER_TIMESTAMP}
-    if name == "pipeline_stage":
-        update |= {"pipeline_reason": HAND_REASON, "pipeline_classified_at": firestore.SERVER_TIMESTAMP}
-        documents = pipeline.load_messages(db.collection(pipeline.MESSAGES_COLLECTION), [doc_id])
-        newest = (pipeline.build_transcripts(documents).get(doc_id) or {}).get("newest_inbound_id")
-        if newest:
-            update["pipeline_message_id"] = newest
-    reference.set(update, merge=True)
-    contacts.patch(
+    written = reads.update_fields(clients.firestore_client(), doc_id, {name: value}, clock.utcnow())
+    if written is None:
+        raise HTTPException(status_code=404, detail="No such contact.")
+    update = written["update"]
+    request.app.state.contacts.patch(
         doc_id,
         **{key: item for key, item in update.items() if key in projection.SCHEMA and item is not firestore.SERVER_TIMESTAMP},
     )
+    if update.get("handling"):
+        return _back(doc_id, saved=name, cancelled=written["cancelled"])
     return _back(doc_id, saved=name)
 
 
