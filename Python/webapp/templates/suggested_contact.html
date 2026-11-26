@@ -25,12 +25,18 @@
   <dt>Checked</dt><dd>{{ record.updated_at|local(tz) }}</dd>
   <dt>Drafted</dt><dd>{{ record.suggested_message_updated_at|local(tz) }}</dd>
   <dt>Sent from here</dt><dd>{{ record.suggested_message_sent_at|local(tz) }}</dd>
+  <dt>Approved here</dt><dd>{{ record.suggested_message_approved_at|local(tz) }}</dd>
 </dl>
 </aside>
 
 <div class="contact-main">
 <section class="compose" aria-labelledby="compose-title">
-  {% if locked %}
+  {% if approved %}
+  <h2 id="compose-title">Approved message</h2>
+  <p class="muted">Approved at {{ record.suggested_message_approved_at|local(tz) }}.
+    {%- if approved_item %} Status: {{ approved_item.status }}.{% endif %} It can no longer be edited.</p>
+  {% if approved_item %}<textarea rows="7" aria-label="The message approved" readonly>{{ approved_item.text }}</textarea>{% endif %}
+  {% elif locked %}
   <h2 id="compose-title">Sent message</h2>
   <p class="muted">Sent at {{ record.suggested_message_sent_at|local(tz) }}. It can no longer be edited.</p>
   {% if sent_text %}<textarea rows="7" aria-label="The message sent" readonly>{{ sent_text }}</textarea>
@@ -53,6 +59,7 @@
       <button type="button" data-cancel title="Put the saved draft back in the box">Cancel</button>
       <button type="submit" formaction="{{ base }}/clear" data-confirm="Delete the suggested message for {{ name }}?">Clear</button>
       <button type="button" data-ai-button>Rework with AI</button>
+      <button type="submit" class="success" formaction="{{ base }}/approve">Approve</button>
       <button type="submit" class="primary">{{ "Send anyway" if compose.warnings else "Send" }}</button>
     </div>
     <p class="compose-status" data-status role="status" hidden></p>

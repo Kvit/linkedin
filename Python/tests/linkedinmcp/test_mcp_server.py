@@ -1878,7 +1878,7 @@ async def test_send_messages_starts_a_dry_run_by_default_one_a_minute_fifty_at_m
     started = await call_tool("send_messages", {})
 
     job = await call_tool("get_job", {"job_id": started["job_id"]})
-    assert job["params"] == {"frequency": 1.0, "limit": 50, "dry_run": True}
+    assert job["params"] == {"frequency": 1.0, "limit": 50, "dry_run": True, "include_manual": False}
     assert (job["status"], job["result"]["would_send"]) == ("succeeded", [])
 
 

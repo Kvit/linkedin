@@ -183,6 +183,7 @@ read-only calls.
 
 | Version | Revision | What it changed |
 |---|---|---|
+| `v2.10.1` | `linkedin-outreach-00036-hll` | Deployed 2026-11-26. Dependencies only: FastMCP 4.0.5 -> 4.2.6 (`fastmcp>=4.2.6,<5`), `mcp` 2.2.0 -> 2.3.0; no code change. `initialize` reports `serverInfo.version` `4.2.6` and 1,163 characters of instructions. Checked live over HTTP: 37 tools with `x-api-key`, with Bearer and on `/mcp` without the slash; no key answers 401; 4 prompts; `workflow://new_contacts` read; `get_status` Firestore `ok`, Unipile `ok`; a dry-run `classify_stages(limit=1)` job (revision env `OUTREACH_JOB_EXECUTOR=cloud_tasks`) was claimed 0.3 s after it was queued and `succeeded` 7.6 s after start. `tests/linkedinmcp`: 1024 passed in the dev container (Python 3.14; the image runs Python 3.13). Built from commit 683863c. |
 | `v2.10.0` | `linkedin-outreach-00035-mj6` | Deployed 2026-11-21. `get_starred_conversations()`: reads which LinkedIn conversations are starred (Unipile chat `pinned: 1`; LinkedIn has no pin), sets `analysis.linkedin_starred` as the webapp's My Stars does (`stars.get_stars`), and returns the starred contacts' list rows. `list_contacts(starred=true)` filters on that mark, and a starred contact's row in `list_contacts` and `get_contact` adds `starred: true`. Checked live over HTTP: 37 tools; one call took 5.1 s and returned 71 starred conversations, 69 contacts, 2 unmatched, nothing added or removed; `list_contacts(starred=true)` returned the same 69 doc ids; 4 of the 25 rows of an unfiltered `list_contacts` carried `starred: true`. Built from commit 297f886 plus this change. |
 | `v2.9.4` | `linkedin-outreach-00034-794` | Deployed 2026-11-10. Reads follow redirects (`lib/unipile/transport.py`, `Transport.get`); writes do not. Unipile answers a profile slug with non-ASCII characters (`®`, accents, Cyrillic, emoji) with HTTP 301 to the same path plus `/`, which the client raised as `UnipileError`, so every such profile was marked `failed` after 3 attempts. The 11 `failed` fetch-queue entries, all non-ASCII, were reset to `queued` by hand. Checked live: two `get_contacts` runs stored all 11 (1 + 10), none failed; `fetch_queue` then held 0 `failed`. 36 tools. Built from commit 32c41c9 plus uncommitted changes. |
 | `v2.9.3` | `linkedin-outreach-00033-zj8` | Deployed 2026-11-10. `get_contacts` marks `stored` every `queued` fetch-queue entry whose profile is already in `extracted`, with no profile view, and reports the count as `already_stored`. Before this, only `tick` closed such entries, and no `tick` had run since 2026-09-14. Checked live: one `get_contacts(days=0, max_profiles=0, dry_run=false)` marked 598 entries in 2 min 40 s; `fetch_queue.queued` went from 606 to 8. 36 tools. Built from commit 32c41c9 plus uncommitted changes. |
@@ -878,7 +879,7 @@ All optional. The default applies unless you set the variable in `Python/.env`.
 | `OUTREACH_MIN_DAYS_BETWEEN_TOUCHES` | `5` | Minimum days between messages to one contact. |
 | `OUTREACH_MAX_TOUCHES` | `3` | Most outbound messages one contact may ever receive, the intro included. |
 | `OUTREACH_MESSAGE_MAX_CHARS` | `1200` | Longest message the service will send. |
-| `OUTREACH_ALLOWED_LINK_DOMAINS` | none | Comma-separated domains a message may link to. Empty means no links at all. `Python/.env` sets `info.paypredict.net`, the host of the document links, since 2026-11-09. |
+| `OUTREACH_ALLOWED_LINK_DOMAINS` | none | Comma-separated domains an agent-written message (follow-up, reply) may link to. Empty means no links at all. Intros (the user's template) and the contacts webapp's Send and Approve may link anywhere. An entry with a path (`storage.googleapis.com/rr-recovr-public`) allows only links under that path, `..` and `%2e%2e` resolved. `Python/.env` sets `paypredict.net`, `pinnacleservice.co`, the buckets `rr-recovr-public` and `pp_public_share`, `linkedin.com`, `calendar.app.google` and `calendly.com` (2026-11-26); link shorteners and Google Drive are left out because they can point anywhere. |
 | `OUTREACH_DOCUMENTS_BUCKET` | `rr-recovr-public` | The bucket whose files the document links serve (`documents.py`). |
 | `OUTREACH_DOCUMENTS_PREFIX` | `marketing/` | The folder in it. Must end with `/`. Its files are listed again on every call; nothing is cached. |
 | `OUTREACH_DOCUMENT_LINK_BASE` | `https://info.paypredict.net/d/` | What a document link starts with; the link's id follows. |
@@ -1083,11 +1084,17 @@ can be offered that way later.
 Every queued message is `outreach_queue/{id}`, with a deterministic id --
 `intro:{doc_id}` (at most one per contact, ever) or `agent:{doc_id}:{YYYYMMDD}`
 (at most one agent or human item per contact per local day) -- so queueing the
-same thing twice writes nothing the second time. The contacts webapp's Send
-adds a third: `manual:{doc_id}:{token}`, kind `manual`, tags `["manual"]`,
-created by `queue.start_manual` straight in `sending` before its own LinkedIn
-call and settled like a claimed item. It is never `approved`, so no step sends
-it, and `enqueue` refuses the kind.
+same thing twice writes nothing the second time. The contacts webapp adds a
+third: `manual:{doc_id}:{token}`, kind `manual`, tags `["manual"]` (and
+`"activity"` from its Suggested page), which `enqueue` refuses. Its Send
+creates one through `queue.start_manual` straight in `sending` before its own
+LinkedIn call and settles it like a claimed item. Its Approve creates one
+through `queue.approve_manual` straight in `approved` (`approved_by: human`);
+`send_messages` sends those only with `include_manual: true`, under Send's
+rules (handling `exclude` and the account's stops; no stage rule, no touch
+limits), and defers one to a contact already messaged today to the next local
+midnight instead of skipping it. Sending an `activity`-tagged one sets
+`suggested_message_sent_at` on its `activity` record.
 
 **Statuses:** `pending`, `approved`, `sending`, `sent`, `unknown`, `failed`,
 `cancelled`, `skipped`. The first four are "open" and block a new item for the
@@ -1097,8 +1104,10 @@ same contact.
 create        -> pending    (require_approval is on, or kind == "reply")
 create        -> approved   (otherwise; approved_by = "auto")
 create        -> sending    (start_manual: the contacts webapp's Send, kind "manual")
+create        -> approved   (approve_manual: the contacts webapp's Approve, kind "manual")
 pending       -> approved   (a human approves)
 pending/approved -> cancelled
+approved      -> approved   (defer: a manual item to a contact messaged today waits a day)
 approved      -> skipped    (a guard refused it at send time)
 approved      -> sending    (claim, in a transaction, before any LinkedIn call)
 sending       -> approved   (release: provably not attempted, or not accepted)
@@ -1237,8 +1246,9 @@ client's own job, not the key's.
   the task's headers. Anyone who can read this project's Cloud Tasks queue can
   call every tool this service exposes, yours included.
 - **The link allowlist denies by default and is Unicode-hardened.** An empty
-  `OUTREACH_ALLOWED_LINK_DOMAINS` refuses every link a queued message could
-  contain. Before a host is checked against the allowlist, the text is stripped
+  `OUTREACH_ALLOWED_LINK_DOMAINS` refuses every link an agent-written message
+  (follow-up, reply) could contain; intros and the webapp's own messages are
+  the user's text and skip it. Before a host is checked against the allowlist, the text is stripped
   of invisible Unicode format characters, NFKC-normalized, and has the alternate
   IDNA "dot" characters folded to `.` -- so a homoglyph host, a combining-mark
   spelling or an invisible-character split cannot slip past the check while still

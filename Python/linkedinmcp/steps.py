@@ -481,7 +481,8 @@ _monotonic = time.monotonic
 def send_messages(job) -> dict:
     """Send every approved message already due in the queue, one at a time,
     `frequency` a minute, at most `limit` -- intros, follow-ups and replies
-    alike, in due order.
+    alike, in due order. Approved manual messages (the contacts webapp's
+    Approve) go too only with `include_manual`; by default they wait.
 
     Each message is one pass of the tick's own send code
     (`jobs._tick_holding_lease`, without its profile fetch) holding the tick
@@ -506,27 +507,30 @@ def send_messages(job) -> dict:
     frequency = float(params.get("frequency", DEFAULT_FREQUENCY))
     limit = int(params.get("limit", DEFAULT_SEND_LIMIT))
     dry_run = bool(params.get("dry_run", True))
+    include_manual = bool(params.get("include_manual", False))
     db, settings, client = job.db, job.settings, job.client()
-    settings_used = {"frequency": frequency, "limit": limit}
+    settings_used = {"frequency": frequency, "limit": limit, "include_manual": include_manual}
 
     if dry_run:
-        preview = jobs.preview_sends(db, client, settings, job.state.now(), state=job.state, limit=limit)
+        preview = jobs.preview_sends(
+            db, client, settings, job.state.now(), state=job.state, limit=limit, include_manual=include_manual,
+        )
         preview["would_send"] = preview["would_send"][:MAX_ROWS]
         return {"dry_run": True, **settings_used, **preview}
 
     gap = 60.0 / frequency
     started = _monotonic()
     sent: list[dict] = []
-    skipped = 0
+    skipped = deferred = 0
     stopped = None
     extra: dict = {}
     wait = 0.0
     while len(sent) < limit:
-        if queue.next_due(db, job.state.now()) is None:
+        if queue.next_due(db, job.state.now(), include_manual=include_manual) is None:
             stopped = "idle"
             break
         if _monotonic() - started + wait + HANDOVER_MARGIN_SECONDS > monitor.DISPATCH_DEADLINE_SECONDS:
-            extra = _hand_over(job, frequency, limit - len(sent))
+            extra = _hand_over(job, frequency, limit - len(sent), include_manual)
             stopped = "handed_over" if "next_job_id" in extra else "handover_failed"
             break
         _wait(job, wait, done=len(sent), total=limit)
@@ -537,10 +541,12 @@ def send_messages(job) -> dict:
         try:
             outcome = jobs._tick_holding_lease(
                 db, client, settings, job.state.now(), state=job.state, owner=owner, fetch=False,
+                include_manual=include_manual,
             )
         finally:
             job.state.release_tick_lease(owner)
         skipped += outcome.get("items_skipped", 0)
+        deferred += outcome.get("items_deferred", 0)
         if outcome.get("outcome") == "sent":
             sent.append(_sent_row(db, outcome))
             job.report(done=len(sent), total=limit, note=outcome["item"])
@@ -559,6 +565,7 @@ def send_messages(job) -> dict:
         **settings_used,
         "sent": len(sent),
         "skipped": skipped,
+        "deferred": deferred,
         "stopped": stopped,
         **extra,
         "messages": sent[:MAX_ROWS],
@@ -600,12 +607,14 @@ def _send_stop(outcome: dict) -> tuple[str, dict]:
     return outcome.get("stopped") or "unexpected", {}
 
 
-def _hand_over(job, frequency: float, remaining: int) -> dict:
-    """Start the next `send_messages` job with `remaining` of the limit,
-    taking over this job's lock (`monitor.start`'s `successor_of`)."""
+def _hand_over(job, frequency: float, remaining: int, include_manual: bool) -> dict:
+    """Start the next `send_messages` job with `remaining` of the limit and
+    the same `include_manual`, taking over this job's lock
+    (`monitor.start`'s `successor_of`)."""
     launched = monitor.launch(
-        job.db, job.step, {"frequency": frequency, "limit": remaining, "dry_run": False}, job.settings,
-        job.state.now(), created_by=job.id, successor_of=job.id,
+        job.db, job.step,
+        {"frequency": frequency, "limit": remaining, "dry_run": False, "include_manual": include_manual},
+        job.settings, job.state.now(), created_by=job.id, successor_of=job.id,
     )
     if launched["ok"]:
         return {"next_job_id": launched["job_id"]}

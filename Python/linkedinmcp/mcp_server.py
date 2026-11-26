@@ -1814,17 +1814,23 @@ def send_intro(
         "is left of `limit`, and names it in `next_job_id` -- follow that job with `get_job`. The "
         "result lists each message sent (`messages`). A dry run lists who would be sent "
         "(`would_send`) and who would be skipped and why (`would_skip`), without waiting. A reply "
-        "stored by `sync_messages` stops a message to that contact, so sync first."
+        "stored by `sync_messages` stops a message to that contact, so sync first. `manual` items "
+        "go only with `include_manual: true`, without touch limits; one to a contact written to "
+        "today waits until local midnight (`deferred`)."
     )
 )
-def send_messages(frequency: float = 1.0, limit: int = 50, dry_run: bool = True) -> dict[str, Any]:
+def send_messages(
+    frequency: float = 1.0, limit: int = 50, dry_run: bool = True, include_manual: bool = False,
+) -> dict[str, Any]:
     from linkedinmcp import steps
 
     if not steps.MIN_FREQUENCY <= frequency <= steps.MAX_FREQUENCY:
         return _invalid(f"frequency must be {steps.MIN_FREQUENCY} to {steps.MAX_FREQUENCY} messages a minute.")
     if not 1 <= limit <= steps.MAX_SEND_LIMIT:
         return _invalid(f"limit must be 1 to {steps.MAX_SEND_LIMIT}.")
-    return _launch("send_messages", {"frequency": float(frequency), "limit": limit, "dry_run": bool(dry_run)})
+    return _launch("send_messages", {
+        "frequency": float(frequency), "limit": limit, "dry_run": bool(dry_run), "include_manual": bool(include_manual),
+    })
 
 
 def _job_row(job: dict, tz: str) -> dict[str, Any]:

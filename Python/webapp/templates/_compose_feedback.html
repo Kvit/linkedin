@@ -1,4 +1,4 @@
-{#- The lines under a message box after a warned or refused send (`compose.send_now`). -#}
+{#- The lines under a message box after a warned or refused Send or Approve (`compose.send_now`, `compose.approve_now`). -#}
 {%- if compose.warnings %}
 <div class="compose-warning" role="alert">
   <ul>{% for warning in compose.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
@@ -8,7 +8,11 @@
 {%- if compose.refusal %}
 <p class="compose-refusal" role="alert">{{ compose.refusal[1] }}
   {%- if compose.open_item and compose.open_item.status in ("pending", "approved") %}
+  {%- if compose.action == "approve" %}
+  <button type="submit" name="cancel_item" value="{{ compose.open_item.id }}" formaction="{{ compose.approve_url }}">Cancel it and approve mine</button>
+  {%- else %}
   <button type="submit" name="cancel_item" value="{{ compose.open_item.id }}">Cancel it and send mine</button>
+  {%- endif %}
   {%- endif %}
 </p>
 {%- endif %}

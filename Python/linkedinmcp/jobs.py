@@ -933,7 +933,7 @@ def _intro_text(settings) -> str:
     """
     path = settings.templates_dir / "intro.md"
     text = path.read_text(encoding="utf-8").strip()
-    verdict = guards.validate_text(text, settings)
+    verdict = guards.validate_text(text, settings, check_links=False)  # the user's own template: any link
     if not verdict.ok:
         raise ValueError(f"{path} cannot be sent: {verdict.reason} ({verdict.detail})")
     return text
@@ -1023,10 +1023,13 @@ def _tick(db, client, settings, now, *, state) -> dict:
         state.release_tick_lease(owner)
 
 
-def _tick_holding_lease(db, client, settings, now, *, state, owner, fetch=True) -> dict:
+def _tick_holding_lease(db, client, settings, now, *, state, owner, fetch=True, include_manual=False) -> dict:
     """`tick`'s steps 1 to 7 for a caller holding the tick lease. With
     `fetch` false -- `steps.send_messages`, which sends and never fetches --
-    step 7 is left out: a pass that sends nothing just says why."""
+    step 7 is left out: a pass that sends nothing just says why. With
+    `include_manual` (`send_messages`' option) approved manual items are
+    sent too; one refused only for a contact messaged today is deferred to
+    the next local midnight (`items_deferred`), not skipped."""
     summary: dict = {"stale_swept": len(sweep_stale(db, now)), "synced": False}
 
     # Before the requested sync: its forward pass reads LinkedIn, and a
@@ -1059,7 +1062,7 @@ def _tick_holding_lease(db, client, settings, now, *, state, owner, fetch=True) 
 
     summary["items_skipped"] = 0
     for _attempt in range(MAX_ATTEMPTS):
-        item = queue.next_due(db, now)
+        item = queue.next_due(db, now, include_manual=include_manual)
         if item is None:
             return fetch_instead({"idle": True})
         verdict = _check_item(db, client, item, settings, now, state)
@@ -1067,6 +1070,10 @@ def _tick_holding_lease(db, client, settings, now, *, state, owner, fetch=True) 
             if verdict.reason.startswith("state:"):
                 refusal = _state_refusal(verdict, state)
                 return fetch_instead(refusal) if _stops_sending_only(refusal) else {**summary, **refusal}
+            if _defers(item, verdict):
+                queue.defer(db, item["id"], _next_local_midnight(now, settings.tz), verdict.reason)
+                summary["items_deferred"] = summary.get("items_deferred", 0) + 1
+                continue
             queue.mark_skipped(db, item["id"], verdict.reason, now)
             summary["items_skipped"] += 1
             continue
@@ -1167,7 +1174,10 @@ def _check_item(db, client, item, settings, now, state):
     queue_items = queue.items_for_contact(db, doc_id)
     runtime = state.read()
     try:
-        verdict = guards.validate_text(item.get("text"), settings)
+        # Links are checked only in text an agent wrote: intros come from the user's template, manual items from a person.
+        verdict = guards.validate_text(
+            item.get("text"), settings, check_links=item.get("kind") not in ("intro", queue.MANUAL),
+        )
         if verdict.ok:
             verdict = guards.check_send(item, contact, messages, queue_items, runtime, settings, now)
     except Exception as error:
@@ -1183,10 +1193,30 @@ def _check_item(db, client, item, settings, now, state):
 
 
 def _opens_chat(item) -> bool:
-    """Ruling P2-16: an intro with no chat id opens one (`start_chat`);
-    every other send goes into `item["chat_id"]` (`send_message`).
+    """Ruling P2-16: an intro or a manual message with no chat id opens one
+    (`start_chat`); every other send goes into `item["chat_id"]`
+    (`send_message`).
     """
-    return item.get("kind") == "intro" and not item.get("chat_id")
+    return item.get("kind") in ("intro", queue.MANUAL) and not item.get("chat_id")
+
+
+#: The tag the contacts webapp's Suggested page puts on its messages
+#: (`webapp.suggested.TAG`): such a send also marks the activity record sent.
+ACTIVITY_TAG = "activity"
+
+
+def _defers(item, verdict) -> bool:
+    """A manual item refused only for a contact already messaged today waits
+    for the next day instead of being skipped."""
+    return item.get("kind") == queue.MANUAL and verdict.reason == "contact:messaged_today"
+
+
+def _next_local_midnight(now, tz: str):
+    """The next 00:00 in `tz` after `now`, in UTC."""
+    from datetime import datetime, time
+
+    day = clock.local_date(now, tz) + timedelta(days=1)
+    return datetime.combine(day, time(0), tzinfo=ZoneInfo(tz)).astimezone(UTC)
 
 
 def _route_verdict(item):
@@ -1198,10 +1228,12 @@ def _route_verdict(item):
     if _opens_chat(item):
         if not item.get("provider_id"):
             return guards.Verdict(
-                False, "item:no_provider_id", "An intro with no chat needs the contact's provider id to open one."
+                False, "item:no_provider_id", "A message with no chat needs the contact's provider id to open one."
             )
     elif not item.get("chat_id"):
-        return guards.Verdict(False, "item:no_chat_id", "Only an intro may open a chat; this item names none.")
+        return guards.Verdict(
+            False, "item:no_chat_id", "Only an intro or a manual message may open a chat; this item names none."
+        )
     return guards.Verdict(True)
 
 
@@ -1320,6 +1352,11 @@ def _send(db, client, settings, now, *, state, item, owner) -> dict:
         return {**outcome, **_after_failed_send(db, settings, now, state=state, item=item, owner=owner, error=error)}
 
     queue.settle(db, item["id"], queue.SENT, now=now, message_id=message_id, chat_id=chat_id)
+    if item.get("kind") == queue.MANUAL and ACTIVITY_TAG in (item.get("tags") or []):
+        from lib import get_activity
+
+        # The draft may be newer than this approval: keep it.
+        get_activity.mark_suggested_message_sent(db, item["contact_doc_id"], now, clear_draft=False)
     return {**outcome, "outcome": "sent", "message_id": message_id}
 
 
@@ -1511,27 +1548,29 @@ def _dry_tick(db, client, settings, now, *, state) -> dict:
     return preview_instead({"idle": True})
 
 
-def preview_sends(db, client, settings, now, *, state, limit) -> dict:
+def preview_sends(db, client, settings, now, *, state, limit, include_manual=False) -> dict:
     """What `steps.send_messages` would send, writing nothing: the state and
     budget checks, then the approved items already due, in send order
     (`_due_items`), each checked as `_tick` checks it -- its chat check asks
     LinkedIn -- until `limit` would be sent or the day's message budget
     would run out.
 
-    Returns `would_send` (rows) and `would_skip` (queue id -> reason), or a
+    Returns `would_send` (rows), `would_skip` (queue id -> reason) and
+    `would_defer` (queue id -> the time a manual item would wait for), or a
     `stopped` reason when the account would stop every send. A preview marks
     nothing sent, so a second due message to a contact who would get one
     earlier in the run is listed too; the real run refuses it.
     """
     stopped = _stopped_by_state(state)
     if stopped is not None:
-        return {"stopped": stopped.pop("skipped"), **stopped, "would_send": [], "would_skip": {}}
+        return {"stopped": stopped.pop("skipped"), **stopped, "would_send": [], "would_skip": {}, "would_defer": {}}
     sent_24h = messages_last_24h(db, client, state, settings, now, dry_run=True)
     client.budget.reconcile(message=sent_24h)
     room = min(limit, max(0, client.budget.remaining("message")))
-    due = _due_items(db, now)
+    due = _due_items(db, now, include_manual=include_manual)
     would_send: list[dict] = []
     would_skip: dict[str, str] = {}
+    would_defer: dict[str, str] = {}
     for item in due:
         if len(would_send) >= room:
             break
@@ -1543,25 +1582,21 @@ def preview_sends(db, client, settings, now, *, state, limit) -> dict:
             })
         elif verdict.reason.startswith("state:"):
             refusal = _state_refusal(verdict, state)
-            return {"stopped": refusal.pop("skipped"), **refusal, "would_send": would_send, "would_skip": would_skip}
+            return {"stopped": refusal.pop("skipped"), **refusal, "would_send": would_send, "would_skip": would_skip,
+                    "would_defer": would_defer}
+        elif _defers(item, verdict):
+            would_defer[item["id"]] = _next_local_midnight(now, settings.tz).isoformat()
         else:
             would_skip[item["id"]] = verdict.reason
-    return {"sent_24h": sent_24h, "due": len(due), "would_send": would_send, "would_skip": would_skip}
+    return {"sent_24h": sent_24h, "due": len(due), "would_send": would_send, "would_skip": would_skip,
+            "would_defer": would_defer}
 
 
-def _due_items(db, now) -> list[dict]:
-    """`approved` items due at or before `now`, in `queue.next_due`'s order
-    (`due_at`, then `created_at`, then id) -- the order `_tick` meets them
-    in, for a dry run that cannot mark one skipped to reach the next. Read
-    through `queue.list_items`, so at most its 100 newest-created.
-    """
-    items = [
-        item
-        for item in queue.list_items(db, status=queue.APPROVED, limit=100)
-        if item.get("due_at") is not None and item["due_at"] <= now
-    ]
-    items.sort(key=lambda item: (item["due_at"], item.get("created_at"), item["id"]))
-    return items
+def _due_items(db, now, *, include_manual=False) -> list[dict]:
+    """The items `_tick` would meet, in its order (`queue.due_items`, which
+    `queue.next_due` reads too), for a dry run that cannot mark one skipped
+    to reach the next."""
+    return queue.due_items(db, now, include_manual=include_manual)
 
 
 # =============================================================================

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from linkedinmcp import clients, clock, queue
 from tests.linkedinmcp.fake_firestore import FakeFirestore
-from tests.linkedinmcp.fake_unipile import FakeUnipile, chat, provider_id_of, seed_contact, seed_message
+from tests.linkedinmcp.fake_unipile import FakeUnipile, chat, provider_id_of, seed_contact, seed_item, seed_message
 from tests.webapp.conftest import outreach_settings, webapp_settings
 from webapp import app as webapp_app, compose, projection, routine
 
@@ -155,3 +155,32 @@ def test_a_refused_send_keeps_the_text_and_records_nothing(client, db, linkedin,
     assert response.status_code == 200 and "Their handling is exclude" in response.text and "Edited text" in response.text
     assert _stored(db)["suggested_message"] == DRAFT and "suggested_message_sent_at" not in _stored(db)
     assert linkedin.messaging.attempts == [] and outreach == []
+
+
+def test_approve_stores_an_approved_item_and_locks_the_page(client, db, linkedin, outreach):
+    response = client.post("/suggested/ann/approve", data={"text": DRAFT, "token": TOKEN}, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/suggested/ann?approved=07%3A00"
+    [item] = [item for item in queue.items_for_contact(db, "ann") if item.get("kind") == queue.MANUAL]
+    assert (item["status"], item["approved_by"], item["text"], item["tags"]) == ("approved", "human", DRAFT, ["manual", "activity"])
+    assert linkedin.messaging.attempts == [] and outreach == []
+    stored = _stored(db)
+    assert (stored["suggested_message"], stored["suggested_message_updated_at"], stored["suggested_message_approved_at"]) == (None, NOW, NOW)
+    assert "suggested_message_sent_at" not in stored
+    page = client.get(response.headers["location"]).text  # the same page, the approved message locked
+    assert "Approved at 07:00. It waits in the queue: nothing was sent." in page
+    assert f"readonly>{DRAFT}</textarea>" in page and "Status: approved." in page
+    assert "formaction" not in page and "Rework with AI</button>" not in page
+    assert "0 drafts," in client.get("/suggested").text
+
+
+def test_the_suggested_page_shows_approve_before_send(client):
+    page = client.get("/suggested/ann").text
+    assert 'class="success" formaction="/suggested/ann/approve">Approve</button>' in page
+    assert page.index(">Approve</button>") < page.index(">Send</button>")
+
+
+def test_a_refused_approve_on_the_suggested_page_offers_to_cancel_and_approve(client, db):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply")
+    response = client.post("/suggested/ann/approve", data={"text": DRAFT, "token": TOKEN})
+    assert response.status_code == 200
+    assert 'formaction="/suggested/ann/approve">Cancel it and approve mine</button>' in response.text

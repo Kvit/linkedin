@@ -9,7 +9,13 @@ Design: the spec's correction 10. The list and the page read
 `compose.send_now`, tagged `activity` too; once LinkedIn accepts it,
 `mark_suggested_message_sent` clears the draft and sets
 `suggested_message_sent_at`, and the page shows the sent message locked
-until a newer draft arrives. Save, Clear and Send all return to the page.
+until a newer draft arrives. Approve is the Contact screen's
+`compose.approve_now`, tagged `activity` too: the text waits in the queue as
+an approved item, nothing is sent, and `mark_suggested_message_approved`
+clears the draft and sets `suggested_message_approved_at`, so the page shows
+the approved message locked the same way; `send_messages` with
+`include_manual` sends it later and sets `suggested_message_sent_at`. Save,
+Clear, Approve and Send all return to the page.
 Under the box, two tabs: what they did, and the conversation as the
 Contact screen shows it.
 """
@@ -119,11 +125,13 @@ def rework_prompt(contact: dict, conversation: dict | None, record: dict, draft:
 
 
 def _notice(params) -> str:
-    """The line a Send, Clear or Save leaves on the page, read from its redirect."""
-    at = {name: params.get(name, "") for name in ("sent", "cleared", "saved")}
+    """The line a Send, Approve, Clear or Save leaves on the page, read from its redirect."""
+    at = {name: params.get(name, "") for name in ("sent", "approved", "cleared", "saved")}
     at = {name: value for name, value in at.items() if re.fullmatch(r"\d{2}:\d{2}", value)}
     if "sent" in at:
         return f"Sent at {at['sent']}. {contact_screen.SYNC_NOTES.get(params.get('sync'), '')}".strip()
+    if "approved" in at:
+        return f"Approved at {at['approved']}. It waits in the queue: nothing was sent."
     if "cleared" in at:
         return f"Draft cleared at {at['cleared']}."
     return f"Saved at {at['saved']}." if "saved" in at else ""
@@ -143,6 +151,14 @@ def _sent_text(db, doc_id: str) -> str | None:
     return next((
         item.get("text") for item in queue.items_for_contact(db, doc_id)
         if item.get("kind") == queue.MANUAL and TAG in (item.get("tags") or []) and item.get("status") == queue.SENT
+    ), None)
+
+
+def _approved_item(db, doc_id: str) -> dict | None:
+    """The newest message approved on this screen: its `activity`-tagged queue item, whatever its status now."""
+    return next((
+        item for item in queue.items_for_contact(db, doc_id)
+        if item.get("kind") == queue.MANUAL and TAG in (item.get("tags") or []) and item.get("approved_by") == "human"
     ), None)
 
 
@@ -167,10 +183,11 @@ def suggested_contact(request: Request, doc_id: str):
 
 
 def render_suggested(request: Request, doc_id: str, *, notice: str = "", box: dict | None = None):
-    """The review page. `box` is the message box after a refused Save or
-    Send: its `text`, and `refusal`, `warnings` or `open_item`. Every render
-    carries a new send token. Once a draft is sent, and until a newer one is
-    stored, the box is the sent message, locked."""
+    """The review page. `box` is the message box after a refused Save,
+    Approve or Send: its `text`, and `refusal`, `warnings` or `open_item`,
+    and the `action` pressed. Every render carries a new form token. Once a
+    draft is sent or approved, and until a newer one is stored, the box is
+    that message, locked."""
     db = clients.firestore_client()
     record = get_activity.get_activity_record(db, doc_id)
     if record is None:
@@ -178,16 +195,21 @@ def render_suggested(request: Request, doc_id: str, *, notice: str = "", box: di
     record = {**dict.fromkeys(get_activity.FIELDS), **record}
     listed = projection.contact_row(request.app.state.contacts.frame, doc_id)
     saved = record["suggested_message"] or ""
-    sent_at, changed = record["suggested_message_sent_at"], record["suggested_message_updated_at"]
-    locked = sent_at is not None and not saved and (changed is None or changed <= sent_at)
+    sent_at, approved_at = record["suggested_message_sent_at"], record["suggested_message_approved_at"]
+    changed = record["suggested_message_updated_at"]
+    handled_at = max((at for at in (sent_at, approved_at) if at is not None), default=None)
+    locked = handled_at is not None and not saved and (changed is None or changed <= handled_at)
+    approved = locked and approved_at is not None and (sent_at is None or approved_at > sent_at)
     return render.templates.TemplateResponse(
         request, "suggested_contact.html",
         render.page_context(
             request, record=record, contact={key: (listed or {}).get(key) for key in FACTS}, saved=saved,
-            locked=locked, sent_text=_sent_text(db, doc_id) if locked else None,
+            locked=locked, approved=approved, approved_item=_approved_item(db, doc_id) if approved else None,
+            sent_text=_sent_text(db, doc_id) if locked and not approved else None,
             items=activity_items(record), **contact_screen.conversation_context(db, doc_id), notice=notice,
             max_chars=request.app.state.outreach.message_max_chars,
-            compose={"text": saved, "refusal": None, "warnings": [], "open_item": None, **(box or {}),
+            compose={"text": saved, "refusal": None, "warnings": [], "open_item": None, "action": "send",
+                     "approve_url": f"/suggested/{quote(doc_id, safe='')}/approve", **(box or {}),
                      "token": secrets.token_urlsafe(16)},
         ),
     )
@@ -273,3 +295,30 @@ async def send(
     run = await routine.start(request.app, "sync-messages")
     sync = "busy" if run is None else "failed" if run.error else "started"
     return _back(doc_id, sent=_hhmm(request, outcome.sent_at), sync=sync)
+
+
+@router.post("/suggested/{doc_id}/approve")
+async def approve(
+    request: Request,
+    doc_id: str,
+    token: Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]{16,64}$")],
+    text: Annotated[str, Form()] = "",
+    cancel_item: Annotated[str, Form()] = "",
+):
+    """Approve the box's text for a later send, tagged `activity` too.
+    Approved: the draft cleared and `suggested_message_approved_at` set, the
+    page again with the message locked. Not approved: the page again, the
+    text in the box."""
+    outcome = await asyncio.to_thread(
+        compose.approve_now, request.app, doc_id, text, token, cancel_item=cancel_item, tags=TAGS,
+    )
+    if outcome.approved_at is None:
+        return render_suggested(
+            request, doc_id,
+            box={"text": text, "refusal": outcome.refusal, "open_item": outcome.open_item, "action": "approve"},
+        )
+    if not await asyncio.to_thread(
+        get_activity.mark_suggested_message_approved, clients.firestore_client(), doc_id, outcome.approved_at
+    ):
+        logger.warning("approved for %s, but there is no activity record to mark", doc_id)
+    return _back(doc_id, approved=_hhmm(request, outcome.approved_at))

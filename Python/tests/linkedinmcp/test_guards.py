@@ -452,6 +452,35 @@ def test_validate_text_passes_a_fully_valid_message():
     assert verdict == guards.Verdict(True)
 
 
+def test_a_path_entry_allows_only_links_under_that_path():
+    settings = _settings(allowed_link_domains=["paypredict.net", "storage.googleapis.com/rr-recovr-public"])
+    base = "https://storage.googleapis.com/"
+
+    allowed = [guards.validate_text(text, settings) for text in (
+        f"Deck: {base}rr-recovr-public/marketing/deck.pdf.", "See https://info.paypredict.net/d/abc",
+    )]
+    refused = [guards.validate_text(f"{base}{path}", settings).reason for path in (
+        "someone-else/x.html",                      # another bucket
+        "rr-recovr-public-evil/x.html",             # a bucket that only starts the same
+        "rr-recovr-public/../someone-else/x.html",  # a path that climbs out
+        "rr-recovr-public/%2e%2e/someone-else/x",   # the same, percent-encoded
+    )]
+
+    assert all(verdict.ok for verdict in allowed) and refused == ["text:link_not_allowed"] * 4
+    assert guards.validate_text(f"{base}someone-else/x", settings).detail == (
+        "The message links to 'storage.googleapis.com', which is not an allowed domain."
+    )
+
+
+def test_validate_text_without_the_link_check_passes_any_link_and_still_checks_the_rest():
+    settings = _settings(allowed_link_domains=[])
+
+    linked = guards.validate_text("See https://example.com/x or write to me@example.co", settings, check_links=False)
+    too_long = guards.validate_text("x" * 501, settings, check_links=False)
+
+    assert (linked.ok, too_long.reason) == (True, "text:too_long")
+
+
 # =============================================================================
 # check_send -- contact-level rules
 # =============================================================================
@@ -477,6 +506,24 @@ def test_check_send_refuses_a_stage_blocked_contact():
     )
 
     assert verdict.reason == "contact:stage_blocked"
+
+
+def test_check_send_manual_passes_a_held_manual_contact_a_blocked_stage_and_many_touches():
+    verdict = guards.check_send(
+        queue_item("manual", chat_id="chat-1"), contact(handling="manual", pipeline_stage="reject", sent_total=9),
+        [outbound(1), inbound(2)], [], {}, _settings(), NOW,
+    )
+
+    assert verdict.ok
+
+
+def test_check_send_manual_refuses_an_excluded_contact_and_a_second_message_today():
+    excluded = guards.check_send(queue_item("manual"), contact(handling="exclude"), [], [], {}, _settings(), NOW)
+    today = guards.check_send(
+        queue_item("manual", chat_id="chat-1"), contact(), [outbound(timedelta(hours=1))], [], {}, _settings(), NOW
+    )
+
+    assert (excluded.reason, today.reason) == ("contact:held", "contact:messaged_today")
 
 
 def test_check_send_a_held_and_stage_blocked_contact_reports_held_first():

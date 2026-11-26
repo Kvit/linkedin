@@ -39,8 +39,8 @@ After a write the frame row is patched, so the list and the Home counts
 show it at once, and the page reloads with a notice.
 
 The message box above the conversation posts to `compose.py`, which
-renders this screen again through `render_contact` when a send is refused,
-so the text stays in the box.
+renders this screen again through `render_contact` when a Send or an
+Approve is refused, so the text stays in the box.
 """
 
 import re
@@ -109,6 +109,8 @@ def _notice(params) -> str:
     """The line a write leaves on the reloaded page, read from its redirect."""
     if re.fullmatch(r"\d{2}:\d{2}", params.get("sent", "")):
         return f"Sent at {params['sent']}. {SYNC_NOTES.get(params.get('sync'), '')}".strip()
+    if re.fullmatch(r"\d{2}:\d{2}", params.get("approved", "")):
+        return f"Approved at {params['approved']}. It waits in the queue: nothing was sent."
     if (name := params.get("saved")) in CHOICES:
         cancelled = params.get("cancelled", "")
         return f"{CHOICES[name][0]} saved." + (f" Queued messages cancelled: {cancelled}." if cancelled.isdigit() else "")
@@ -182,9 +184,10 @@ def contact_screen(request: Request, doc_id: str):
 
 def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: dict | None = None):
     """The Contact screen. `compose` is the message box's state after a
-    refused send: its `text`, and `refusal` (reason and sentence),
-    `warnings` or the `open_item` in the way. Every render carries a new
-    `token`, so each form sends at most one message."""
+    refused Send or Approve: its `text`, and `refusal` (reason and
+    sentence), `warnings` or the `open_item` in the way, and the `action`
+    pressed (`send` or `approve`). Every render carries a new `token`, so
+    each form sends or approves at most one message."""
     db = clients.firestore_client()
     contact = reads.get_contact(db, request.app.state.outreach, doc_id, full=True)
     if contact is None:
@@ -213,7 +216,8 @@ def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: 
         render.page_context(
             request, contact=contact, **conversation_context(db, doc_id),
             connected_at=connected_at, fields=fields, notice=notice,
-            compose={"text": "", "refusal": None, "warnings": [], "open_item": None, **(compose or {}),
+            compose={"text": "", "refusal": None, "warnings": [], "open_item": None, "action": "send",
+                     "approve_url": f"/contacts/{quote(doc_id, safe='')}/approve", **(compose or {}),
                      "token": secrets.token_urlsafe(16)},
             max_chars=request.app.state.outreach.message_max_chars,
         ),

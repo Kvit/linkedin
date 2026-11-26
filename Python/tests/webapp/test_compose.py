@@ -152,6 +152,85 @@ def test_a_first_message_opens_a_chat_with_the_fetch_queue_provider_id(client, d
     assert queue.get(db, f"manual:bob:{TOKEN}")["chat_id"] == "chat-new-1"
 
 
+def _approve(client, **fields):
+    return client.post("/contacts/ann/approve", data={"text": TEXT, "token": TOKEN, **fields}, follow_redirects=False)
+
+
+def test_approve_stores_an_approved_manual_item_and_sends_nothing(client, db, linkedin, outreach):
+    response = _approve(client)
+    assert response.status_code == 303 and response.headers["location"] == "/contacts/ann?approved=07%3A00"
+    [item] = _manual_items(db)
+    assert (item["id"], item["status"], item["approved_by"], item["text"], item["chat_id"], item["tags"]) == (
+        f"manual:ann:{TOKEN}", "approved", "human", TEXT, "chat-1", ["manual"])
+    assert linkedin.messaging.attempts == [] and outreach == []
+    assert list(db.collection(ledger.LEDGER_COLLECTION).stream()) == []
+    assert "Approved at 07:00. It waits in the queue: nothing was sent." in client.get(response.headers["location"]).text
+
+    again = _approve(client)
+    assert again.status_code == 200 and "This form was already sent: that message is approved." in again.text
+    later = _send(client, token="another-token-0123456789")
+    assert later.status_code == 200 and "A manual message is queued for them (approved)." in later.text
+
+
+@pytest.mark.parametrize(
+    ("setup", "fields", "shown"),
+    [
+        (lambda db: seed_contact(db, "ann", firstName="Ann", handling="exclude"), {}, "Their handling is exclude"),
+        (lambda db: None, {"text": "x" * 1201}, "the limit is 1200"),
+        (lambda db: seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply"), {},
+         'formaction="/contacts/ann/approve">Cancel it and approve mine</button>'),
+    ],
+    ids=["excluded", "too-long", "open-item"],
+)
+def test_a_refused_approve_keeps_the_text_and_writes_nothing(client, db, linkedin, setup, fields, shown):
+    setup(db)
+    response = _approve(client, **fields)
+    assert response.status_code == 200 and shown in response.text and (fields.get("text") or TEXT) in response.text
+    assert _manual_items(db) == [] and linkedin.messaging.attempts == []
+
+
+def test_approve_without_a_linkedin_id_is_refused(client, db):
+    seed_contact(db, "bob", firstName="Bob")
+    response = client.post("/contacts/bob/approve", data={"text": TEXT, "token": TOKEN}, follow_redirects=False)
+    assert response.status_code == 200 and "Their LinkedIn id is not known" in response.text
+
+
+def test_approve_into_a_chat_whose_contact_is_not_known_is_refused(client, db):
+    seed_contact(db, "cy", firstName="Cy")
+    seed_message(db, "c1", "cy", is_sender=1, timestamp=datetime(2026, 9, 1, 12, 0, tzinfo=UTC), chat_id="chat-cy",
+                 contact_provider_id=None)
+    response = client.post("/contacts/cy/approve", data={"text": TEXT, "token": TOKEN}, follow_redirects=False)
+    assert response.status_code == 200 and "the chat cannot be checked" in response.text
+    assert queue.items_for_contact(db, "cy") == []
+
+
+def test_send_and_approve_take_a_link_to_any_domain(client, db, linkedin):
+    linked = "Pick a time at https://calendar.example.com/vk or write to me@example.co."
+    assert _send(client, text=linked).status_code == 303
+    assert linkedin.messaging.attempts == [("send_message", "chat-1", linked)]
+    assert _approve(client, text=linked, token="another-token-0123456789").status_code == 303
+
+
+def test_approve_while_sends_are_paused_still_approves(client, db, linkedin):
+    state.RuntimeState(db, lambda: NOW).pause_sends(NOW + timedelta(hours=1), "test")
+    assert _approve(client).status_code == 303
+    assert queue.get(db, f"manual:ann:{TOKEN}")["status"] == queue.APPROVED and linkedin.messaging.attempts == []
+
+
+def test_cancel_it_and_approve_mine(client, db, linkedin):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply")
+    response = _approve(client, cancel_item="agent:ann:20260910")
+    assert response.status_code == 303
+    assert queue.get(db, "agent:ann:20260910")["status"] == queue.CANCELLED
+    assert queue.get(db, f"manual:ann:{TOKEN}")["status"] == queue.APPROVED and linkedin.messaging.attempts == []
+
+
+def test_the_contact_screen_shows_approve_before_send(client):
+    page = client.get("/contacts/ann").text
+    assert 'class="success" formaction="/contacts/ann/approve">Approve</button>' in page
+    assert page.index(">Approve</button>") < page.index(">Send</button>")
+
+
 def test_expand_writes_the_message_from_the_note_and_the_conversation(client, monkeypatch):
     calls = []
 

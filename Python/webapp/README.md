@@ -22,7 +22,7 @@ Plan and stages: `docs/superpowers/plans/2026-09-16-contacts-webapp.md`.
 |---|---|---|
 | Home | `/` | Total contacts; counts by industry, stage and handling (`none` = unset), each count a link to the Contacts list with that filter applied; the **Get New Contacts** and **Sync Messages** buttons with a panel of their progress and results |
 | Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name or headline |
-| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the conversation as a thread, your messages on the right and theirs on the left, a divider for each day; queued messages; the profile summary |
+| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the conversation as a thread, your messages on the right and theirs on the left, a divider for each day; queued messages; the profile summary. **Approve** stores the message for a later send |
 | Documents | `/documents` | The files in `gs://rr-recovr-public/marketing/`, newest first: type, size, date, the main link with **Copy**, counted opens, number of sublinks, last open |
 | Document | `/documents/{file name}` | One file: its main link with its opens and bot requests, a form that creates a sublink for a label (a person who is not a contact, or a place), every sublink with its opens, and under each link its newest 20 requests |
 
@@ -106,7 +106,7 @@ characters, the limit the outreach service applies.
   name for its newest Pro model.
 - **Send** sends the box's text to the contact at once through Unipile. It is
   refused, with the text kept and the reason shown, when the text check
-  fails (empty, too long, a `{slot}` left in, a link to a domain not allowed),
+  fails (empty, too long, a `{slot}` left in; links to any domain pass),
   when handling is `exclude`, when LinkedIn sends are blocked or paused, when
   a message to them is already queued (a pending or approved one offers
   **Cancel it and send mine**, which cancels it only when the send passes
@@ -132,9 +132,21 @@ characters, the limit the outreach service applies.
   no clear answer the item is `unknown`, an alert is raised, and the next
   sync marks it sent if the message turns up, failed after 48 hours. Such a
   message is stored with `tags: []`.
+- **Approve**, the green button before Send on the Contact screen and the
+  Suggested screen, stores the box's text as an `outreach_queue` item
+  `manual:{doc_id}:{token}` in status `approved` and sends nothing. It runs
+  Send's checks up to the LinkedIn call, except the account's (pauses,
+  blocked writes) and the budget; an open item offers **Cancel it and
+  approve mine**. On the Suggested screen it also clears the draft and sets
+  `suggested_message_approved_at`, and the page shows the approved message
+  locked with its queue status. The outreach service's `send_messages` sends
+  approved items only when called with `include_manual: true`. Deploy
+  `linkedin-outreach` before or with this webapp: an older outreach image
+  marks an approved manual item `skipped`.
 
 **The look.** The colours are the two stains a pathology slide is read in:
-hematoxylin blue-violet for your messages and every action, eosin pink-red for
+hematoxylin blue-violet for your messages and every action but Approve, which
+is green, eosin pink-red for
 the contact's messages and the Need my answer count. Interface text is
 Atkinson Hyperlegible Next and message text is Literata, both loaded from
 Google Fonts in the browser, with system fonts as the fallback.

@@ -483,12 +483,11 @@ def test_a_template_with_an_unfilled_slot_stops_daily_before_reading_linkedin(tm
     assert (run["ok"], run["error"]) == (False, "ValueError")
 
 
-def test_a_template_linking_to_an_unlisted_domain_stops_daily(tmp_path, stats):
-    db = FakeFirestore()
+def test_a_template_may_link_to_any_domain(tmp_path):
+    """The template is the user's own text: the link allowlist is for text an agent or a contact wrote."""
     write_template(tmp_path, "Thanks for connecting -- see https://example.com for more.")
 
-    with pytest.raises(ValueError, match="text:link_not_allowed"):
-        jobs.daily(db, FakeUnipile(), make_settings(tmp_path, allowed_link_domains=[]), NOW)
+    assert jobs._intro_text(make_settings(tmp_path, allowed_link_domains=[])).endswith("for more.")
 
 
 # =============================================================================

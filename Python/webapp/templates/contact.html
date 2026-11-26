@@ -65,6 +65,7 @@
     <div class="compose-bar">
       <span class="compose-count" aria-live="polite"><span data-count>{{ compose.text|length }}</span> / {{ "{:,}".format(max_chars) }} characters</span>
       <button type="button" data-ai-button>Expand with AI</button>
+      <button type="submit" class="success" formaction="/contacts/{{ contact.doc_id|urlencode }}/approve">Approve</button>
       <button type="submit" class="primary">{{ "Send anyway" if compose.warnings else "Send" }}</button>
     </div>
     <p class="compose-status" data-status role="status" hidden></p>

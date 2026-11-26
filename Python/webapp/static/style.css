@@ -2,7 +2,8 @@
 
    The palette is the two stains every pathology slide is read in, the
    world of the labs this outreach courts: hematoxylin, a blue-violet, marks
-   your side and every action; eosin, a pink-red, marks the contact's side.
+   your side and every action but Approve, which is green (`--success`);
+   eosin, a pink-red, marks the contact's side.
    The page itself is slide glass. Atkinson Hyperlegible Next sets the
    interface and the tables; the words people wrote are set in Literata, a
    serif made for reading on screens, so a message never reads as data. */
@@ -20,6 +21,8 @@
   --eosin: #b3325f;
   --eosin-wash: #fbedf2;
   --alert: #9f2a1b;
+  --success: #2e7d4f;
+  --success-deep: #23613d;
   --sans: "Atkinson Hyperlegible Next", "Segoe UI", system-ui, -apple-system, sans-serif;
   --serif: Literata, Georgia, "Times New Roman", serif;
 }
@@ -337,6 +340,9 @@ td.wrap { white-space: normal; min-width: 24rem; max-width: 40rem; }
 button.primary { background: var(--hematoxylin); color: var(--slide); }
 button.primary:hover { background: var(--hematoxylin-deep); }
 button.primary:disabled { color: var(--muted); border-color: var(--rule-strong); background: var(--glass); }
+button.success { background: var(--success); border-color: var(--success); color: var(--slide); }
+button.success:hover { background: var(--success-deep); }
+button.success:disabled { color: var(--muted); border-color: var(--rule-strong); background: var(--glass); }
 .compose-status { margin: 0.6rem 0 0; color: var(--muted); font-size: 0.875rem; }
 .compose-refusal {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem;

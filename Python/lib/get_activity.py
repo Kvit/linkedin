@@ -61,7 +61,8 @@ MAX_RECENCY_DAYS = 365
 #: The `activity/{doc_id}` fields `get_activity_record` returns.
 FIELDS = (
     "doc_id", "name", "industry", "pipeline_stage", "profile_url", "updated_at", "recency_days", "last_activity",
-    "last_post_at", "suggested_message", "suggested_message_updated_at", "suggested_message_sent_at", "errors", "posts", "comments",
+    "last_post_at", "suggested_message", "suggested_message_updated_at", "suggested_message_sent_at",
+    "suggested_message_approved_at", "errors", "posts", "comments",
     "reactions", "profile_changes", "profile_changed_at", "unknown_before", "last_liked_at", "my_comment",
     "last_commented_at",
 )
@@ -326,14 +327,25 @@ def set_suggested_message(db, doc_id: str, text: str, now: datetime | None = Non
     return True
 
 
-def mark_suggested_message_sent(db, doc_id: str, now: datetime | None = None) -> bool:
-    """The draft went out: clear it and set `suggested_message_sent_at`; `False` when there is no record."""
+def mark_suggested_message_sent(db, doc_id: str, now: datetime | None = None, *, clear_draft: bool = True) -> bool:
+    """The draft went out: clear it (unless `clear_draft` is false) and set `suggested_message_sent_at`;
+    `False` when there is no record."""
+    return _mark_suggested_message(db, doc_id, "suggested_message_sent_at", now, clear_draft=clear_draft)
+
+
+def mark_suggested_message_approved(db, doc_id: str, now: datetime | None = None) -> bool:
+    """The draft was approved for a later send: clear it and set `suggested_message_approved_at`;
+    `False` when there is no record."""
+    return _mark_suggested_message(db, doc_id, "suggested_message_approved_at", now)
+
+
+def _mark_suggested_message(db, doc_id: str, field: str, now: datetime | None, *, clear_draft: bool = True) -> bool:
     reference = db.collection(ACTIVITY_COLLECTION).document(doc_id)
     if not reference.get().exists:
         return False
     now = now or _utcnow()
-    reference.update({"suggested_message": None, "suggested_message_updated_at": now,
-                      "suggested_message_sent_at": now})
+    cleared = {"suggested_message": None, "suggested_message_updated_at": now} if clear_draft else {}
+    reference.update({**cleared, field: now})
     return True
 
 

@@ -1821,6 +1821,134 @@ def test_a_dry_tick_with_nothing_due_previews_the_fetch_and_fetches_nothing(tmp_
     json.dumps(summary)
 
 
+def test_the_dry_runs_pass_over_an_approved_manual_item_as_the_real_tick_does(tmp_path):
+    db = FakeFirestore()
+    client = FakeUnipile()
+    queue.approve_manual(db, "manual:ann:t1", {"contact_doc_id": "ann", "text": "hi"}, NOW - timedelta(hours=2))
+    queue_id = follow_up_ready(db, client)
+    settings = make_settings(tmp_path)
+
+    tick = jobs.tick(db, client, settings, NOW, dry_run=True)
+    assert tick["would_send"] == queue_id and tick["would_skip"] == {}
+    preview = jobs.preview_sends(db, client, settings, NOW, state=state.RuntimeState(db, lambda: NOW), limit=5)
+    assert ([row["queue_id"] for row in preview["would_send"]], preview["would_skip"], preview["due"]) == ([queue_id], {}, 1)
+
+
+MANUAL_TEXT = "Hi Pat, here is the overview you asked about."
+
+
+def manual_ready(db, client, doc_id="pat", *, tags=("manual",), chat=True, last_sent=NOW - timedelta(days=2),
+                 approved=NOW - timedelta(hours=1), text=MANUAL_TEXT) -> str:
+    """Seed an approved manual item -- for a contact on a `manual` handling
+    hold, in a blocked stage, touched five times, so only the manual rule
+    lets it through -- last written to at `last_sent` in `chat-{doc_id}`, or,
+    without `chat`, never written to and carrying a provider id; return its id.
+    """
+    seed_contact(db, doc_id, industry="RCM", handling="manual", pipeline_stage="reject", sent_total=5)
+    chat_id = None
+    if chat:
+        seed_message(db, f"{doc_id}-earlier", doc_id, is_sender=1, timestamp=last_sent, chat_id=f"chat-{doc_id}")
+        client.messaging.chats.append(one_to_one(doc_id))
+        chat_id = f"chat-{doc_id}"
+    queue_id = f"manual:{doc_id}:t1"
+    queue.approve_manual(db, queue_id, {
+        "contact_doc_id": doc_id, "text": text, "chat_id": chat_id,
+        "provider_id": None if chat else f"ACoAA{doc_id}", "tags": list(tags), "created_by": "webapp",
+    }, approved)
+    return queue_id
+
+
+def send_pass(db, client, settings, *, include_manual):
+    """One pass of `send_messages`' send code, holding the tick lease."""
+    runtime = state.RuntimeState(db, lambda: NOW)
+    owner = runtime.acquire_tick_lease()
+    try:
+        return jobs._tick_holding_lease(
+            db, client, settings, NOW, state=runtime, owner=owner, fetch=False, include_manual=include_manual,
+        )
+    finally:
+        runtime.release_tick_lease(owner)
+
+
+def test_a_send_pass_sends_an_approved_manual_item_only_with_include_manual(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    queue_id = manual_ready(db, client)
+    settings = make_settings(tmp_path)
+
+    assert send_pass(db, client, settings, include_manual=False).get("idle")
+    assert queue.get(db, queue_id)["status"] == queue.APPROVED
+    outcome = send_pass(db, client, settings, include_manual=True)
+    assert (outcome["outcome"], outcome["route"]) == ("sent", "send_message")
+    assert queue.get(db, queue_id)["status"] == queue.SENT
+    assert client.messaging.attempts == [("send_message", "chat-pat", MANUAL_TEXT)]
+
+
+def test_a_manual_item_to_a_contact_messaged_today_waits_until_midnight_and_the_next_item_goes(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    manual_id = manual_ready(db, client, last_sent=NOW - timedelta(hours=1), approved=NOW - timedelta(hours=2))
+    follow_up = follow_up_ready(db, client)
+    settings = make_settings(tmp_path, tz="America/Chicago")  # NOW is 09:00 there
+    midnight = datetime(2026, 9, 11, 5, 0, tzinfo=UTC)  # 00:00 in Chicago
+
+    preview = jobs.preview_sends(
+        db, client, settings, NOW, state=state.RuntimeState(db, lambda: NOW), limit=5, include_manual=True,
+    )
+    assert [row["queue_id"] for row in preview["would_send"]] == [follow_up] and preview["would_skip"] == {}
+    assert {key: datetime.fromisoformat(value) for key, value in preview["would_defer"].items()} == {manual_id: midnight}
+
+    outcome = send_pass(db, client, settings, include_manual=True)
+    assert (outcome["outcome"], outcome["item"], outcome["items_deferred"]) == ("sent", follow_up, 1)
+    stored = queue.get(db, manual_id)
+    assert (stored["status"], stored["due_at"], stored["defer_reason"]) == (queue.APPROVED, midnight, "contact:messaged_today")
+
+
+def test_a_manual_item_with_a_link_to_any_domain_is_sent(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    linked = "Pick a time at https://calendar.example.com/vk."
+    manual_ready(db, client, text=linked)
+
+    outcome = send_pass(db, client, make_settings(tmp_path), include_manual=True)
+
+    assert outcome["outcome"] == "sent" and client.messaging.attempts == [("send_message", "chat-pat", linked)]
+
+
+def test_an_intro_with_a_link_to_any_domain_is_sent(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    seed_contact(db, "lee", industry="RCM", firstName="Lee")
+    linked = "Thanks for connecting! Our overview: https://example.com/overview"
+    seed_item(db, "intro:lee", "lee", kind="intro", now=NOW - timedelta(hours=1), chat_id=None, provider_id="ACoAALee",
+              text=linked)
+
+    outcome = send_pass(db, client, make_settings(tmp_path), include_manual=False)
+
+    assert outcome["outcome"] == "sent" and client.messaging.attempts == [("start_chat", ("ACoAALee",), linked)]
+
+
+def test_a_first_manual_message_opens_a_chat_with_its_provider_id(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    manual_ready(db, client, chat=False)
+
+    outcome = send_pass(db, client, make_settings(tmp_path), include_manual=True)
+
+    assert (outcome["outcome"], outcome["route"]) == ("sent", "start_chat")
+    assert client.messaging.attempts == [("start_chat", ("ACoAApat",), MANUAL_TEXT)]
+
+
+def test_an_activity_tagged_manual_send_marks_the_activity_record_sent_and_keeps_a_newer_draft(tmp_path):
+    db, client = FakeFirestore(), FakeUnipile()
+    for doc_id in ("pat", "kim"):
+        db.collection("activity").document(doc_id).set({"doc_id": doc_id, "suggested_message": "A newer draft"})
+    manual_ready(db, client, tags=("manual", "activity"), approved=NOW - timedelta(hours=2))
+    manual_ready(db, client, doc_id="kim")
+    settings = make_settings(tmp_path)
+
+    assert [send_pass(db, client, settings, include_manual=True)["outcome"] for _ in range(2)] == ["sent", "sent"]
+
+    pat = db.collection("activity").document("pat").get().to_dict()
+    assert (pat["suggested_message_sent_at"], pat["suggested_message"]) == (NOW, "A newer draft")
+    assert "suggested_message_sent_at" not in db.collection("activity").document("kim").get().to_dict()
+
+
 def test_a_dry_tick_that_would_send_previews_no_fetch(tmp_path, classified):
     db = FakeFirestore()
     client = FakeUnipile()

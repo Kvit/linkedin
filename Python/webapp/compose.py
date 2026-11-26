@@ -1,4 +1,4 @@
-"""The message box above the conversation: **Expand with AI** and **Send**.
+"""The message box above the conversation: **Expand with AI**, **Approve** and **Send**.
 
 Design: the spec's correction 8 (`docs/superpowers/specs/2026-09-16-contacts-webapp-design.md`).
 
@@ -22,6 +22,12 @@ document it did not write would move the timestamp its next pass starts from.
 The item's id holds a token the page was rendered with, and the item is
 created create-only, so a form submitted twice sends one message.
 
+**Approve** runs Send's checks up to the LinkedIn call, except the
+account's (writes blocked, sends paused), and stores the text as a `manual`
+item straight in `approved` (`queue.approve_manual`). Nothing is sent here:
+the outreach service's `send_messages` sends it when called with
+`include_manual: true`.
+
 The Suggested screen (`suggested.py`) sends through `send_now` too, tagged
 `activity` as well, and asks Gemini through `generate`, with `STYLE`.
 """
@@ -31,7 +37,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
@@ -167,7 +173,7 @@ async def generate(app, doc_id: str, label: str, system_instruction: str, conten
         getattr(usage, "thoughts_token_count", None), getattr(
             usage, "candidates_token_count", None),
     )
-    verdict = guards.validate_text(text, outreach)
+    verdict = guards.validate_text(text, outreach, check_links=False)
     return {
         "ok": True, "text": text, "model": response.model_version or settings.expand_model, "seconds": seconds,
         "problem": None if verdict.ok else verdict.detail,
@@ -194,13 +200,30 @@ async def expand(request: Request, doc_id: str, body: ExpandRequest) -> dict:
 
 @dataclass
 class Outcome:
-    """What one press of Send did: sent at `sent_at`, or not sent because of
-    `refusal` (reason, sentence), `warnings` to confirm, or `open_item`."""
+    """What one press of Send or Approve did: sent at `sent_at`, approved at
+    `approved_at`, or neither because of `refusal` (reason, sentence),
+    `warnings` to confirm, or `open_item`."""
 
     sent_at: datetime | None = None
+    approved_at: datetime | None = None
     refusal: tuple[str, str] | None = None
     warnings: list[str] = field(default_factory=list)
     open_item: dict | None = None
+
+
+@dataclass
+class Checked:
+    """What `check` read about the contact, for the write that follows."""
+
+    db: Any
+    contact: dict
+    runtime: Any
+    queue_id: str
+    items: list[dict]
+    messages: list[dict]
+    chat_id: str | None
+    provider_id: str | None
+    cancel_item: str
 
 
 def _refused(reason: str, detail: str, **extra) -> Outcome:
@@ -310,13 +333,13 @@ def _after_failure(db, outreach, runtime, now: datetime, item: dict, error: Exce
     )
 
 
-def send_now(
-    app, doc_id: str, text: str, token: str, *, confirmed: bool, cancel_item: str = "", tags: tuple[str, ...] = (TAG,)
-) -> Outcome:
-    """Every check, then the LinkedIn call and its records, the queue item
-    carrying `tags`. Blocking: the route runs it in a thread."""
+def check(app, doc_id: str, text: str, token: str, cancel_item: str, *, sending: bool) -> Outcome | Checked:
+    """The checks Send and Approve run before any write, first refusal
+    wins: the text, the contact, its handling, the account (only when
+    `sending`), the form's token, an open item, and the LinkedIn id.
+    `cancel_item` survives only when it names a pending or approved item."""
     outreach = app.state.outreach
-    verdict = guards.validate_text(text, outreach)
+    verdict = guards.validate_text(text, outreach, check_links=False)  # a person wrote or read it: any link
     if not verdict.ok:
         return _refused(verdict.reason, verdict.detail)
     db = clients.firestore_client()
@@ -327,21 +350,21 @@ def send_now(
     if (contact.get("handling") or "").strip().lower() == "exclude":
         return _refused("contact:excluded", "Their handling is exclude: change it to send them a message.")
     runtime = runtime_state.RuntimeState(db, clock.utcnow)
-    if runtime.writes_blocked():
-        return _refused("state:writes_blocked", "LinkedIn writes are blocked for this account until a person clears the block.")
-    paused = runtime.sends_paused_until()
-    if paused is not None:
-        return _refused("state:sends_paused", f"Sends are paused until {_local(paused, outreach.tz)}.")
+    if sending:
+        if runtime.writes_blocked():
+            return _refused("state:writes_blocked", "LinkedIn writes are blocked for this account until a person clears the block.")
+        paused = runtime.sends_paused_until()
+        if paused is not None:
+            return _refused("state:sends_paused", f"Sends are paused until {_local(paused, outreach.tz)}.")
 
     queue_id = f"manual:{doc_id}:{token}"
-    now = clock.utcnow()
     items = queue.items_for_contact(db, doc_id)
     mine = next((item for item in items if item["id"] == queue_id), None)
     if mine is not None:
         return _refused("form:already_sent", f"This form was already sent: that message is {mine.get('status')}.")
-    # "Cancel it and send mine" names a pending or approved item: it is
-    # passed over here and cancelled just before the send, once every check
-    # has passed, so a refused send leaves it queued.
+    # "Cancel it and send (approve) mine" names a pending or approved item:
+    # it is passed over here and cancelled just before the write, once every
+    # check has passed, so a refused press leaves it queued.
     if cancel_item and not any(
         item["id"] == cancel_item and item.get("status") in (queue.PENDING, queue.APPROVED) for item in items
     ):
@@ -360,6 +383,25 @@ def send_now(
     provider_id = None if chat_id else _provider_id(db, doc_id, messages)
     if chat_id is None and provider_id is None:
         return _refused("contact:no_provider_id", "Their LinkedIn id is not known, so a conversation cannot be opened from here.")
+    # The local half of `jobs._chat_verdict`: the send would refuse this chat anyway.
+    if chat_id is not None and jobs._contact_provider_id({}, messages) is None:
+        return _refused(jobs.CHAT_MISMATCH, "The contact's LinkedIn id is not known, so the chat cannot be checked.")
+    return Checked(db, contact, runtime, queue_id, items, messages, chat_id, provider_id, cancel_item)
+
+
+def send_now(
+    app, doc_id: str, text: str, token: str, *, confirmed: bool, cancel_item: str = "", tags: tuple[str, ...] = (TAG,)
+) -> Outcome:
+    """Every check, then the LinkedIn call and its records, the queue item
+    carrying `tags`. Blocking: the route runs it in a thread."""
+    checked = check(app, doc_id, text, token, cancel_item, sending=True)
+    if isinstance(checked, Outcome):
+        return checked
+    outreach = app.state.outreach
+    db, contact, runtime, queue_id = checked.db, checked.contact, checked.runtime, checked.queue_id
+    items, messages, chat_id, provider_id = checked.items, checked.messages, checked.chat_id, checked.provider_id
+    cancel_item = checked.cancel_item
+    now = clock.utcnow()
     if not confirmed:
         warnings = _warnings(contact, messages, items, outreach.tz, now)
         if warnings:
@@ -430,6 +472,32 @@ def send_now(
     return Outcome(sent_at=now)
 
 
+def approve_now(
+    app, doc_id: str, text: str, token: str, *, cancel_item: str = "", tags: tuple[str, ...] = (TAG,)
+) -> Outcome:
+    """Send's checks without the account's, then the text stored as an
+    approved manual item carrying `tags`. Nothing goes to LinkedIn.
+    Blocking: the route runs it in a thread."""
+    checked = check(app, doc_id, text, token, cancel_item, sending=False)
+    if isinstance(checked, Outcome):
+        return checked
+    db, now = checked.db, clock.utcnow()
+    if checked.cancel_item and not queue.cancel(
+        db, checked.cancel_item, "cancelled in the contacts webapp to approve a message by hand", now
+    ):
+        return _refused("contact:open_item", "The queued message could not be cancelled: it changed meanwhile. Reload the page.")
+    item, created = queue.approve_manual(
+        db, checked.queue_id,
+        {"contact_doc_id": doc_id, "text": text, "chat_id": checked.chat_id, "provider_id": checked.provider_id,
+         "tags": list(tags), "created_by": OWNER},
+        now,
+    )
+    if not created:
+        return _refused("form:already_sent", f"This form was already sent: that message is {item.get('status')}.")
+    logger.info("approved %s for %s", checked.queue_id, doc_id)
+    return Outcome(approved_at=now)
+
+
 @router.post("/contacts/{doc_id}/send")
 async def send(
     request: Request,
@@ -455,4 +523,25 @@ async def send(
     sync = "busy" if run is None else "failed" if run.error else "started"
     notice = {"sent": _local(
         outcome.sent_at, request.app.state.outreach.tz, "%H:%M"), "sync": sync}
+    return RedirectResponse(f"/contacts/{quote(doc_id, safe='')}?{urlencode(notice)}", status_code=303)
+
+
+@router.post("/contacts/{doc_id}/approve")
+async def approve(
+    request: Request,
+    doc_id: str,
+    token: Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]{16,64}$")],
+    text: Annotated[str, Form()] = "",
+    cancel_item: Annotated[str, Form()] = "",
+):
+    """Approve the box's text for a later send. Approved: back to the
+    Contact screen with a notice. Not approved: the screen again with the
+    text in the box and the reason under it."""
+    outcome = await asyncio.to_thread(approve_now, request.app, doc_id, text, token, cancel_item=cancel_item)
+    if outcome.approved_at is None:
+        return contact_screen.render_contact(
+            request, doc_id,
+            compose={"text": text, "refusal": outcome.refusal, "open_item": outcome.open_item, "action": "approve"},
+        )
+    notice = {"approved": _local(outcome.approved_at, request.app.state.outreach.tz, "%H:%M")}
     return RedirectResponse(f"/contacts/{quote(doc_id, safe='')}?{urlencode(notice)}", status_code=303)

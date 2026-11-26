@@ -956,3 +956,54 @@ def test_start_manual_twice_writes_nothing_the_second_time():
     assert not created and item["text"] == "first"
     with pytest.raises(ValueError):
         queue.enqueue(db, "m2", {"contact_doc_id": "contact-1", "kind": queue.MANUAL, "text": "x"}, require_approval=False, now=START)
+
+
+# --- approve_manual() -------------------------------------------------------
+
+
+def test_approve_manual_creates_an_approved_item_that_next_due_leaves_alone():
+    db = FakeFirestore()
+    item, created = queue.approve_manual(
+        db, "manual:contact-1:t1", {"contact_doc_id": "contact-1", "text": "hi", "chat_id": "chat-1", "tags": ["manual"]}, START,
+    )
+    assert created
+    stored = queue.get(db, "manual:contact-1:t1")
+    assert (stored["status"], stored["kind"], stored["approved_by"], stored["approved_at"], stored["due_at"], stored["created_by"]) == (
+        queue.APPROVED, queue.MANUAL, "human", START, START, "webapp")
+    assert queue.next_due(db, START + timedelta(hours=1)) is None  # today's send_messages never takes it
+    assert "contact-1" in queue.open_contact_ids(db)
+
+
+def test_approve_manual_twice_writes_nothing_the_second_time():
+    db = FakeFirestore()
+    queue.approve_manual(db, "m1", {"contact_doc_id": "contact-1", "text": "first"}, START)
+    item, created = queue.approve_manual(db, "m1", {"contact_doc_id": "contact-1", "text": "second"}, START)
+    assert not created and item["text"] == "first"
+    with pytest.raises(ValueError):
+        queue.approve_manual(db, "m2", {"contact_doc_id": "contact-1", "text": " "}, START)
+
+
+def test_next_due_includes_an_approved_manual_item_only_when_asked():
+    db = FakeFirestore()
+    queue.approve_manual(db, "m1", {"contact_doc_id": "contact-1", "text": "hi"}, START)
+    assert queue.next_due(db, START + timedelta(hours=1)) is None
+    assert queue.next_due(db, START + timedelta(hours=1), include_manual=True)["id"] == "m1"
+
+
+def test_defer_moves_an_approved_item_to_later_and_refuses_any_other_status():
+    db = FakeFirestore()
+    queue.approve_manual(db, "m1", {"contact_doc_id": "contact-1", "text": "hi"}, START)
+    later = START + timedelta(hours=12)
+    assert queue.defer(db, "m1", later, "contact:messaged_today")
+    stored = queue.get(db, "m1")
+    assert (stored["status"], stored["due_at"], stored["defer_reason"]) == (queue.APPROVED, later, "contact:messaged_today")
+    assert queue.next_due(db, START + timedelta(hours=1), include_manual=True) is None
+    pending_item(db, queue_id="p1")
+    assert not queue.defer(db, "p1", later, "x") and not queue.defer(db, "missing", later, "x")
+
+
+def test_next_due_still_returns_an_approved_agent_item_beside_a_manual_one():
+    db = FakeFirestore()
+    queue.approve_manual(db, "m1", {"contact_doc_id": "contact-1", "text": "hi"}, START)
+    approved_item(db, queue_id="q1", due_at=START + timedelta(minutes=1))
+    assert queue.next_due(db, START + timedelta(hours=1))["id"] == "q1"

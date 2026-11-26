@@ -21,11 +21,12 @@ through `functions.py`'s own module-level import -- is deferred inside
 `check_send`, so importing `guards` itself stays cheap and side-effect free.
 """
 
+import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from linkedinmcp import clock
 
@@ -141,9 +142,10 @@ class Verdict:
     detail: str = ""
 
 
-def validate_text(text: str, settings) -> Verdict:
+def validate_text(text: str, settings, *, check_links: bool = True) -> Verdict:
     """Whether `text` is fit to send. Checked in this order; the first
-    failure wins:
+    failure wins (`check_links` false skips the last: a message a person
+    wrote or approved may link anywhere):
 
     - `text:empty` -- not a `str`, or blank once stripped.
     - `text:too_long` -- longer than `settings.message_max_chars`. Measured
@@ -188,9 +190,9 @@ def validate_text(text: str, settings) -> Verdict:
             False, "text:unfilled_slot", "The message still contains an unfilled template slot."
         )
 
-    for host in _links_in(_nfkc_dots(text)):
-        if not _host_allowed(host, settings.allowed_link_domains):
-            label = host or "a link"
+    for link in _links_in(_nfkc_dots(text)) if check_links else ():
+        if not _host_allowed(link, settings.allowed_link_domains):
+            label = link.partition("/")[0] or "a link"
             return Verdict(
                 False,
                 "text:link_not_allowed",
@@ -202,8 +204,9 @@ def validate_text(text: str, settings) -> Verdict:
 
 def _links_in(text: str):
     """Every link's host in `text`, lowercased with a leading `www.` dropped:
-    first the host of every `http(s)://` URL, then every bare host found in
-    what is left once those URLs are blanked out.
+    first the host of every `http(s)://` URL followed by its path
+    (percent-decoded, `..` resolved, as a browser would), then every bare
+    host found in what is left once those URLs are blanked out.
 
     `text` is expected to already be Unicode-normalized -- `validate_text`,
     this function's one caller, passes it through `_nfkc_dots` first. This
@@ -229,10 +232,11 @@ def _links_in(text: str):
             masked[i] = " "
         url = match.group(0).rstrip(_URL_TRAILING_PUNCTUATION)
         try:
-            host = urlsplit(url).hostname
+            parts = urlsplit(url)
+            host = parts.hostname
         except ValueError:
             host = None
-        yield _normalize_host(host) if host else ""
+        yield _normalize_host(host) + posixpath.normpath(unquote(parts.path) or "/") if host else ""
 
     for match in _BARE_HOST_RE.finditer("".join(masked)):
         yield _normalize_host(match.group(0))
@@ -243,22 +247,30 @@ def _normalize_host(host: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-def _host_allowed(host: str, allowed_domains) -> bool:
-    """`host` -- already `_nfkc_dots`-normalized and `_normalize_host`-cased
-    by the time it reaches here -- is allowed when it equals or is a
-    subdomain of some `allowed_link_domains` entry. Each entry is put
+def _host_allowed(link: str, allowed_domains) -> bool:
+    """`link` -- a host, or a host and its path (`_links_in`), already
+    `_nfkc_dots`-normalized and `_normalize_host`-cased by the time it
+    reaches here -- is allowed when its host equals or is a subdomain of
+    some `allowed_link_domains` entry, or, for an entry with a path such as
+    `storage.googleapis.com/rr-recovr-public`, when its host is that host
+    and its path is that path or under it. Each entry is put
     through the same two steps, in the same order (`_nfkc_dots` first, then
     lowercase), before the comparison: an entry that itself arrived in a
     non-canonical Unicode form -- e.g. NFD, from a config source that does
     not canonicalize -- must still match a link spelled in the ordinary
     precomposed form, and vice versa.
     """
+    host, _, path = link.partition("/")
     if not host:
         return False
-    return any(
-        host == domain or host.endswith("." + domain)
-        for domain in (_nfkc_dots(entry).lower() for entry in allowed_domains)
-    )
+    for entry in (_nfkc_dots(entry).lower() for entry in allowed_domains):
+        domain, has_path, prefix = entry.partition("/")
+        if has_path:
+            if host == domain and f"/{path}/".startswith(f"/{prefix.strip('/')}/"):
+                return True
+        elif host == domain or host.endswith("." + domain):
+            return True
+    return False
 
 
 def check_send(
@@ -276,12 +288,15 @@ def check_send(
     order; the first failure wins:
 
     1. `contact:not_found` -- `contact is None`.
-    2. `contact:held` -- `contact["handling"]` is in `functions.HANDLING_HOLDS`.
-    3. `contact:stage_blocked` -- `contact["pipeline_stage"]` is in `BLOCKED_STAGES`.
+    2. `contact:held` -- `contact["handling"]` is in `functions.HANDLING_HOLDS`;
+       for a `manual` item only `exclude` holds.
+    3. `contact:stage_blocked` -- `contact["pipeline_stage"]` is in `BLOCKED_STAGES`;
+       not for a `manual` item, whose approval is Send's second press.
     4. `state:writes_blocked` -- `state["writes_blocked_at"]` is set.
     5. `state:sends_paused` -- `state["sends_paused_until"]` is later than `now`.
     6. `contact:messaged_today` -- see `_messaged_today`.
-    7. Kind-specific rules -- see `_check_intro`, `_check_follow_up`, `_check_reply`.
+    7. Kind-specific rules -- see `_check_intro`, `_check_follow_up`,
+       `_check_reply`; a `manual` item has none (no touch limits).
 
     `messages` is filtered to what is usable before any of this runs: an
     entry needs `is_sender` exactly `0` or `1`, a `timestamp`, and neither
@@ -300,12 +315,13 @@ def check_send(
     if contact is None:
         return Verdict(False, "contact:not_found", "No analysis document exists for this contact.")
 
+    manual = item.get("kind") == "manual"
     handling = str(contact.get("handling") or "").strip().lower()
-    if handling in HANDLING_HOLDS:
+    if handling in ({"exclude"} if manual else HANDLING_HOLDS):
         return Verdict(False, "contact:held", f"The contact's handling ({handling!r}) holds outreach back.")
 
     stage = str(contact.get("pipeline_stage") or "").strip().lower()
-    if stage in BLOCKED_STAGES:
+    if stage in BLOCKED_STAGES and not manual:
         return Verdict(
             False, "contact:stage_blocked", f"The contact's pipeline stage ({stage!r}) blocks outreach."
         )
@@ -335,6 +351,8 @@ def check_send(
         return _check_follow_up(item, contact, usable, outbound, newest_outbound, newest_inbound, settings, now)
     if kind == "reply":
         return _check_reply(item, usable, newest_outbound, newest_inbound, enqueueing)
+    if manual:
+        return Verdict(True)
     return Verdict(False, "item:unknown_kind", f"Unknown queue item kind: {kind!r}.")
 
 

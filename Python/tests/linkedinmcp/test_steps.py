@@ -395,8 +395,53 @@ def test_send_messages_near_its_time_limit_starts_the_next_job_with_what_is_left
 
     assert len(client.messaging.attempts) == 3
     assert (result["sent"], result["stopped"], result["next_job_id"]) == (3, "handed_over", "send_messages:2")
-    assert launched == [("send_messages", {"frequency": 0.1, "limit": 47, "dry_run": False}, job.id, job.id)]
+    assert launched == [
+        ("send_messages", {"frequency": 0.1, "limit": 47, "dry_run": False, "include_manual": False}, job.id, job.id)
+    ]
     assert max(fake_time.sleeps) <= steps.HEARTBEAT_SECONDS
+
+
+def test_send_messages_reports_a_manual_item_deferred_to_tomorrow(db, tmp_path, fake_time):
+    seed_contact(db, "pat", firstName="Pat")
+    seed_message(db, "pat-today", "pat", is_sender=1, timestamp=NOW - timedelta(hours=1), chat_id="chat-pat")
+    queue.approve_manual(db, "manual:pat:t1", {"contact_doc_id": "pat", "text": "Hi Pat", "chat_id": "chat-pat"}, NOW - timedelta(hours=2))
+
+    result = steps.send_messages(send_job(db, tmp_path, FakeUnipile(), include_manual=True))
+
+    assert (result["sent"], result["deferred"], result["stopped"]) == (0, 1, "idle")
+
+
+def test_send_messages_leaves_approved_manual_items_unless_asked(db, tmp_path, fake_time):
+    client = FakeUnipile()
+    intro = intro_due(db, "ann", hours_ago=2)
+    seed_contact(db, "pat", firstName="Pat")
+    queue.approve_manual(
+        db, "manual:pat:t1", {"contact_doc_id": "pat", "text": "Hi Pat", "provider_id": "ACoAApat"}, NOW - timedelta(hours=1)
+    )
+
+    first = steps.send_messages(send_job(db, tmp_path, client))
+    assert (first["sent"], first["skipped"], first["include_manual"]) == (1, 0, False)
+    assert (queue.get(db, intro)["status"], queue.get(db, "manual:pat:t1")["status"]) == (queue.SENT, queue.APPROVED)
+
+    second = steps.send_messages(send_job(db, tmp_path, client, include_manual=True))
+    assert (second["sent"], second["include_manual"]) == (1, True)
+    assert queue.get(db, "manual:pat:t1")["status"] == queue.SENT
+
+
+def test_a_handover_keeps_include_manual(db, tmp_path, fake_time, monkeypatch):
+    launched: list[dict] = []
+
+    def launch(db, step, params, settings, now, *, created_by, successor_of):
+        launched.append(params)
+        return {"ok": True, "job_id": "send_messages:2", "status": "queued"}
+
+    monkeypatch.setattr(monitor, "launch", launch)
+    for n in range(5):
+        intro_due(db, f"c{n}", hours_ago=5 - n)
+
+    steps.send_messages(send_job(db, tmp_path, FakeUnipile(), frequency=0.1, include_manual=True))
+
+    assert launched[0]["include_manual"] is True
 
 
 def test_a_dry_send_messages_lists_who_would_be_sent_and_writes_nothing(db, tmp_path, fake_time):

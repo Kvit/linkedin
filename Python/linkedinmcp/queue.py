@@ -62,8 +62,11 @@ OPEN = frozenset({PENDING, APPROVED, SENDING, UNKNOWN})
 TERMINAL = frozenset({SENT, FAILED, CANCELLED, SKIPPED})
 KINDS = ("intro", "follow_up", "drip_step", "reply")
 
-#: A message a person sent from the contacts webapp (`start_manual`). Not in
-#: `KINDS`: `enqueue` refuses it, so no step ever claims or sends one.
+#: A message a person wrote in the contacts webapp: sent at once
+#: (`start_manual`, created `sending`) or approved for later
+#: (`approve_manual`, created `approved`). Not in `KINDS`: `enqueue` refuses
+#: it. `next_due` passes an approved one over unless asked
+#: (`include_manual`, `send_messages`' option).
 MANUAL = "manual"
 
 # Iteration order for `counts()`: a tuple, not `OPEN` itself, so the returned
@@ -209,14 +212,7 @@ def start_manual(db, queue_id: str, item: dict, owner: str, now: datetime) -> tu
     Create-only, as `enqueue`: when `queue_id` exists, nothing is written and
     `(existing_item, False)` is returned -- a form submitted twice sends once.
     """
-    unknown_keys = set(item) - (_ENQUEUE_KEYS - {"kind", "due_at"})
-    if unknown_keys:
-        raise ValueError(f"start_manual: unknown item key(s): {sorted(unknown_keys)}")
-    if not item.get("contact_doc_id"):
-        raise ValueError("start_manual: contact_doc_id must not be empty")
-    text = item.get("text")
-    if not text or not text.strip():
-        raise ValueError("start_manual: text must not be blank")
+    _check_manual("start_manual", item)
     data = {
         **item,
         "kind": MANUAL,
@@ -229,6 +225,46 @@ def start_manual(db, queue_id: str, item: dict, owner: str, now: datetime) -> tu
         "lease_owner": owner,
     }
 
+    return _create_manual(db, queue_id, data)
+
+
+def approve_manual(db, queue_id: str, item: dict, now: datetime) -> tuple[dict, bool]:
+    """Create `queue_id` straight in `approved`, approved by a human: a
+    message a person wrote in the contacts webapp and approved for a later
+    send. Nothing sends it yet -- `next_due` passes `MANUAL` items over.
+
+    `item` takes `start_manual`'s keys. Create-only, as `start_manual`.
+    """
+    _check_manual("approve_manual", item)
+    data = {
+        **item,
+        "kind": MANUAL,
+        "tags": list(item.get("tags") or []),
+        "created_by": item.get("created_by", "webapp"),
+        "created_at": now,
+        "due_at": now,
+        "status": APPROVED,
+        "approved_by": "human",
+        "approved_at": now,
+    }
+    return _create_manual(db, queue_id, data)
+
+
+def _check_manual(name: str, item: dict) -> None:
+    """Raise `ValueError` for a manual `item` with an unknown key, no
+    contact or a blank text."""
+    unknown_keys = set(item) - (_ENQUEUE_KEYS - {"kind", "due_at"})
+    if unknown_keys:
+        raise ValueError(f"{name}: unknown item key(s): {sorted(unknown_keys)}")
+    if not item.get("contact_doc_id"):
+        raise ValueError(f"{name}: contact_doc_id must not be empty")
+    text = item.get("text")
+    if not text or not text.strip():
+        raise ValueError(f"{name}: text must not be blank")
+
+
+def _create_manual(db, queue_id: str, data: dict) -> tuple[dict, bool]:
+    """`data` at `queue_id`, create-only: `(existing_item, False)` when it exists."""
     from google.api_core import exceptions as api_exceptions
 
     ref = db.collection(QUEUE_COLLECTION).document(queue_id)
@@ -247,13 +283,21 @@ def get(db, queue_id: str) -> dict | None:
     return {**snapshot.to_dict(), "id": queue_id}
 
 
-def next_due(db, now: datetime) -> dict | None:
-    """The `approved` item with the earliest `due_at` at or before `now`,
-    ties broken by `created_at` then id; `None` when nothing is due.
+def next_due(db, now: datetime, *, include_manual: bool = False) -> dict | None:
+    """The first of `due_items`, or `None` when nothing is due."""
+    due = due_items(db, now, include_manual=include_manual)
+    return due[0] if due else None
 
-    ONE `where(status == approved)` query -- `due_at <= now` and the tie
-    break are both applied in Python, since a second `where` clause would
-    need a composite index this project does not create.
+
+def due_items(db, now: datetime, *, include_manual: bool = False) -> list[dict]:
+    """Every `approved` item with a `due_at` at or before `now`, earliest
+    first, ties broken by `created_at` then id: the order the send step
+    meets them in. A `MANUAL` item is listed only with `include_manual`
+    (`send_messages`' option; the default honours the guard).
+
+    ONE `where(status == approved)` query -- `due_at <= now`, the kind and
+    the order are all applied in Python, since a second `where` clause
+    would need a composite index this project does not create.
     """
     from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -261,14 +305,13 @@ def next_due(db, now: datetime) -> dict | None:
     due = []
     for snapshot in query.stream():
         data = snapshot.to_dict()
+        if data.get("kind") == MANUAL and not include_manual:
+            continue
         due_at = data.get("due_at")
         if due_at is not None and due_at <= now:
-            due.append((due_at, data.get("created_at"), snapshot.id, data))
-    if not due:
-        return None
-    due.sort(key=lambda row: (row[0], row[1], row[2]))
-    due_at, _created_at, doc_id, data = due[0]
-    return {**data, "id": doc_id}
+            due.append({**data, "id": snapshot.id})
+    due.sort(key=lambda item: (item["due_at"], item.get("created_at"), item["id"]))
+    return due
 
 
 def claim(db, queue_id: str, owner: str, now: datetime) -> dict | None:
@@ -367,6 +410,26 @@ def settle(
     if analysis_exists:
         batch.set(analysis_ref, {"intro_sent_at": now}, merge=True)
     batch.commit()
+
+
+def defer(db, queue_id: str, until: datetime, reason: str) -> bool:
+    """`approved` -> `approved` with `due_at = until`: a guard said "not
+    yet" rather than "never" (a manual item to a contact already messaged
+    today). Stores `defer_reason`. Returns whether it moved.
+    """
+    from google.cloud import firestore
+
+    ref = db.collection(QUEUE_COLLECTION).document(queue_id)
+
+    @firestore.transactional
+    def _defer(transaction):
+        snapshot = ref.get(transaction=transaction)
+        if not snapshot.exists or snapshot.to_dict().get("status") != APPROVED:
+            return False
+        transaction.set(ref, {"due_at": until, "defer_reason": reason}, merge=True)
+        return True
+
+    return _defer(db.transaction())
 
 
 def mark_skipped(db, queue_id: str, reason: str, now: datetime) -> bool:
