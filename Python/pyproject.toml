@@ -17,7 +17,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "uvicorn>=0.40.0",
     "pyarrow>=25.0.1",
-    "fastmcp>=4,<5",
+    "fastmcp>=4.2.6,<5",
     # ZoneInfo has no bundled database. pandas pulls tzdata in only on win32, so
     # a Linux container would fall back to the base image's system zoneinfo --
     # which python:*-slim does not reliably carry. OUTREACH_TZ must resolve there.
