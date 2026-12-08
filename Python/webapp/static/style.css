@@ -57,6 +57,7 @@ select, input[type="search"], input[type="text"] {
   min-height: 2rem;
 }
 input[type="search"] { min-width: 14rem; }
+input[data-search] { min-width: 22rem; }
 
 button {
   background: var(--slide);

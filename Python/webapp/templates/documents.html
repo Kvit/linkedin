@@ -6,8 +6,12 @@
 {% if problem %}<p class="problem" role="alert">{{ problem }}</p>{% endif %}
 <p class="muted">{{ rows|length }} file{{ "" if rows|length == 1 else "s" }} in {{ folder }}, latest on top. A file added to the bucket shows here on the next load. An open is a request by a person; requests by scanners and link previews are stored but not counted.</p>
 {% if rows %}
+<div class="filters">
+  <input type="search" data-search="documents:search" placeholder="Search by file name or type" aria-label="Search documents" autofocus>
+  <span class="muted" data-search-count="documents:search" role="status"></span>
+</div>
 <div class="table-scroll fit">
-<table class="list" data-selected-key="documents:selected">
+<table class="list" data-selected-key="documents:selected" data-search-key="documents:search">
   <thead><tr>
     {{ th("name", "Document") }}{{ th("type", "Type") }}{{ th("size", "Size", "num") }}{{ th("updated_at", "Updated") }}
     {{ th("url", "Main link") }}{{ th("opens", "Opens", "num") }}{{ th("links", "Sublinks", "num") }}
@@ -15,7 +19,7 @@
   </tr></thead>
   <tbody>
   {% for row in rows %}
-    <tr data-row="{{ row.name }}">
+    <tr data-row="{{ row.name }}" data-search-text="{{ row.name }} {{ row.type }}">
       <td><a href="/documents/{{ row.name|urlencode }}" target="_blank">{{ row.name }}</a></td>
       <td>{{ row.type }}</td>
       <td class="num">{{ row.size|filesize }}</td>
@@ -32,4 +36,5 @@
 {% endif %}
 <script src="/static/copy.js"></script>
 <script src="/static/selected-row.js"></script>
+<script src="/static/table-search.js"></script>
 {% endblock %}

@@ -107,10 +107,18 @@ def test_a_document_opens_in_a_new_tab_and_its_row_can_stay_marked(client):
     page = client.get("/documents").text
 
     assert '<a href="/documents/Recovr_One_Pager.pdf" target="_blank">Recovr_One_Pager.pdf</a>' in page
-    assert '<tr data-row="Recovr_One_Pager.pdf">' in page and 'data-selected-key="documents:selected"' in page
+    assert '<tr data-row="Recovr_One_Pager.pdf" ' in page and 'data-selected-key="documents:selected"' in page
     assert '<script src="/static/selected-row.js"></script>' in page
     assert client.get("/static/selected-row.js").status_code == 200
 
+
+def test_the_documents_list_has_a_search_box_over_name_and_type(client):
+    page = client.get("/documents").text
+
+    assert 'data-search="documents:search"' in page and 'data-search-key="documents:search"' in page
+    assert 'data-search-text="Recovr_One_Pager.pdf PDF"' in page
+    assert '<script src="/static/table-search.js"></script>' in page
+    assert client.get("/static/table-search.js").status_code == 200
 
 def test_sublinks_are_newest_first_and_sort_by_the_column_asked_for(client, db):
     settings = outreach_settings()

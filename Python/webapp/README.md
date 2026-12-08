@@ -63,6 +63,10 @@ heading sorts the Documents list (latest update on top by default) and a
 file's Sublinks table (newest first by default), as on the Contacts list; a
 second click turns the order, and a row with no value in that column comes
 last.
+The search box over the Documents list hides, as you type, every file whose
+name and type do not hold all the words typed (case ignored, `_ - .` count
+as spaces); the words stay for that browser tab, also after a sort
+(`static/table-search.js`).
 
 **Documents** lists the bucket folder again on every load, so a file added
 to the bucket shows on the next load with no step here; a file removed from
@@ -285,9 +289,13 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.3.0`, revision `linkedin-contacts-00013-qrc`, deployed
-2026-11-10 05:54 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
-the Documents tab; the Contacts and Documents lists open a row in a new tab
+**Running now:** `v1.5.0`, revision `linkedin-contacts-00016-vr4`, deployed
+2026-12-08 16:12 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
+the search box over the Documents list. Before it, `v1.4.1`, revision
+`linkedin-contacts-00015-2s8`, and `v1.4.0`, revision
+`linkedin-contacts-00014-2j6`, both 2026-11-26: the Approve button;
+`v1.3.0`, revision `linkedin-contacts-00013-qrc`, deployed
+2026-11-10 05:54 (UTC): the Documents tab; the Contacts and Documents lists open a row in a new tab
 and keep it marked; the Documents list and the Sublinks table sort by a
 heading. Its application startup took 30 seconds. Before it, `v1.2.3`,
 revision `linkedin-contacts-00012-pm2`, 2026-11-06, a rebuild with the
