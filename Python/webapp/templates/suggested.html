@@ -2,24 +2,46 @@
 {% block title %}Suggested messages{% endblock %}
 {% block content %}
 <h1>Suggested messages</h1>
-<p class="muted">{{ rows|length }} draft{{ "" if rows|length == 1 else "s" }}, newest activity first</p>
-{% if rows %}
+<div class="list-bar">
+  <nav class="views" aria-label="Show">
+    {%- for value, label in views.items() %}
+    <a href="/suggested?show={{ value }}"{% if value == show %} aria-current="page"{% endif %}>{{ label }}</a>
+    {%- endfor %}
+  </nav>
+  <form method="post" action="/routine/send-approved">
+    <button type="submit" class="success" {% if running or not approved %}disabled{% endif %}
+      title="Sends every approved message, one a minute, at most 50; progress shows on Home">Send approved ({{ approved }})</button>
+  </form>
+</div>
+<p class="muted">{{ draft_total }} draft{{ "" if draft_total == 1 else "s" }}, {{ queued_total }} queued; queued messages first, then drafts by newest activity</p>
+{% if drafts or queued %}
 <div class="table-scroll">
 <table class="list" data-selected-key="suggested:selected">
   <thead><tr>
-    <th>Name</th><th>Stage</th><th>Last activity</th>
+    <th>Name</th><th>Stage</th><th>Source</th><th>Status</th><th>Written</th><th>Last activity</th>
     <th class="num">Posts</th><th class="num">Comments</th><th class="num">Reactions</th>
-    <th>Draft</th><th>Drafted</th>
+    <th>Message</th>
   </tr></thead>
   <tbody>
-  {% for row in rows %}
+  {% for row in queued %}
+    <tr data-row="{{ row.doc_id }}">
+      <td><a href="/suggested/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name }}</a></td>
+      <td>{{ row.stage or "" }}</td>
+      <td>{{ row.source }}</td><td>{{ row.status }}</td>
+      <td>{{ row.written|local(tz) }}</td>
+      <td></td><td class="num"></td><td class="num"></td><td class="num"></td>
+      <td class="wrap">{{ (row.text or "")|truncate(140) }}</td>
+    </tr>
+  {% endfor %}
+  {% for row in drafts %}
     <tr data-row="{{ row.doc_id }}">
       <td><a href="/suggested/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name or row.doc_id }}</a></td>
       <td>{{ row.stage or "" }}</td>
+      <td>draft</td><td>draft</td>
+      <td>{{ row.suggested_message_updated_at|local(tz) }}</td>
       <td>{{ row.last_activity|local(tz) }}</td>
       <td class="num">{{ row.posts }}</td><td class="num">{{ row.comments }}</td><td class="num">{{ row.reactions }}</td>
       <td class="wrap">{{ row.suggested_message|truncate(140) }}</td>
-      <td>{{ row.suggested_message_updated_at|local(tz) }}</td>
     </tr>
   {% endfor %}
   </tbody>

@@ -333,11 +333,19 @@ def _after_failure(db, outreach, runtime, now: datetime, item: dict, error: Exce
     )
 
 
-def check(app, doc_id: str, text: str, token: str, cancel_item: str, *, sending: bool) -> Outcome | Checked:
+#: The refusal when the queued item a button names is no longer `pending` or `approved`.
+QUEUE_CHANGED = "That message is no longer queued: reload the page."
+
+
+def check(
+    app, doc_id: str, text: str, token: str, cancel_item: str, *, sending: bool, require_cancel: bool = False,
+) -> Outcome | Checked:
     """The checks Send and Approve run before any write, first refusal
     wins: the text, the contact, its handling, the account (only when
     `sending`), the form's token, an open item, and the LinkedIn id.
-    `cancel_item` survives only when it names a pending or approved item."""
+    `cancel_item` survives only when it names a pending or approved item;
+    with `require_cancel` (the Suggested page's queued buttons) anything
+    else is refused as `queue:changed`, so nothing is sent in its place."""
     outreach = app.state.outreach
     verdict = guards.validate_text(text, outreach, check_links=False)  # a person wrote or read it: any link
     if not verdict.ok:
@@ -365,9 +373,11 @@ def check(app, doc_id: str, text: str, token: str, cancel_item: str, *, sending:
     # "Cancel it and send (approve) mine" names a pending or approved item:
     # it is passed over here and cancelled just before the write, once every
     # check has passed, so a refused press leaves it queued.
-    if cancel_item and not any(
+    if (cancel_item or require_cancel) and not any(
         item["id"] == cancel_item and item.get("status") in (queue.PENDING, queue.APPROVED) for item in items
     ):
+        if require_cancel:
+            return _refused("queue:changed", QUEUE_CHANGED)
         cancel_item = ""
     open_item = next((item for item in items if item.get(
         "status") in queue.OPEN and item["id"] != cancel_item), None)
@@ -390,11 +400,12 @@ def check(app, doc_id: str, text: str, token: str, cancel_item: str, *, sending:
 
 
 def send_now(
-    app, doc_id: str, text: str, token: str, *, confirmed: bool, cancel_item: str = "", tags: tuple[str, ...] = (TAG,)
+    app, doc_id: str, text: str, token: str, *, confirmed: bool, cancel_item: str = "", tags: tuple[str, ...] = (TAG,),
+    require_cancel: bool = False,
 ) -> Outcome:
     """Every check, then the LinkedIn call and its records, the queue item
     carrying `tags`. Blocking: the route runs it in a thread."""
-    checked = check(app, doc_id, text, token, cancel_item, sending=True)
+    checked = check(app, doc_id, text, token, cancel_item, sending=True, require_cancel=require_cancel)
     if isinstance(checked, Outcome):
         return checked
     outreach = app.state.outreach
@@ -473,12 +484,13 @@ def send_now(
 
 
 def approve_now(
-    app, doc_id: str, text: str, token: str, *, cancel_item: str = "", tags: tuple[str, ...] = (TAG,)
+    app, doc_id: str, text: str, token: str, *, cancel_item: str = "", tags: tuple[str, ...] = (TAG,),
+    require_cancel: bool = False,
 ) -> Outcome:
     """Send's checks without the account's, then the text stored as an
     approved manual item carrying `tags`. Nothing goes to LinkedIn.
     Blocking: the route runs it in a thread."""
-    checked = check(app, doc_id, text, token, cancel_item, sending=False)
+    checked = check(app, doc_id, text, token, cancel_item, sending=False, require_cancel=require_cancel)
     if isinstance(checked, Outcome):
         return checked
     db, now = checked.db, clock.utcnow()

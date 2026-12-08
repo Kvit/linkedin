@@ -30,8 +30,34 @@
 </aside>
 
 <div class="contact-main">
+{% if queued %}
+<section class="compose queued" aria-labelledby="queued-title">
+  <h2 id="queued-title">Queued message</h2>
+  <p class="muted">{{ queued.kind }}, {{ queued.status }}, queued by {{ queued.created_by }} {{ queued.created_at|local(tz) }}, due {{ queued.due_at|local(tz) }}.
+    Send cancels it and sends the text below now; Approve cancels it and stores the text for Send approved.</p>
+  <form method="post" action="{{ base }}/queued/send" class="compose-form" data-limit="{{ max_chars }}">
+    <input type="hidden" name="token" value="{{ queued_box.token }}">
+    <input type="hidden" name="queue_id" value="{{ queued.id }}">
+    {%- if queued_box.warnings %}<input type="hidden" name="confirm" value="1">{% endif %}
+    <textarea name="text" rows="7" aria-label="The queued message">{{ queued_box.text }}</textarea>
+    <div class="compose-bar">
+      <span class="compose-count" aria-live="polite"><span data-count>{{ queued_box.text|length }}</span> / {{ "{:,}".format(max_chars) }} characters</span>
+      <button type="submit" formaction="{{ base }}/queued/reject" data-confirm="Reject the queued {{ queued.kind }} to {{ name }}? Nothing is sent.">Reject</button>
+      <button type="submit" class="success" formaction="{{ base }}/queued/approve">Approve</button>
+      <button type="submit" class="primary">{{ "Send anyway" if queued_box.warnings else "Send" }}</button>
+    </div>
+    {% with compose = queued_box %}{% include "_compose_feedback.html" %}{% endwith %}
+  </form>
+</section>
+{% endif %}
 <section class="compose" aria-labelledby="compose-title">
-  {% if approved %}
+  {% if not has_record %}
+  <h2 id="compose-title">Suggested message</h2>
+  <p class="muted">No activity record for this contact, so no draft can be stored here.</p>
+  {% elif approved_queued %}
+  <h2 id="compose-title">Suggested message</h2>
+  <p class="muted">Approved at {{ record.suggested_message_approved_at|local(tz) }}: it is the queued message above.</p>
+  {% elif approved %}
   <h2 id="compose-title">Approved message</h2>
   <p class="muted">Approved at {{ record.suggested_message_approved_at|local(tz) }}.
     {%- if approved_item %} Status: {{ approved_item.status }}.{% endif %} It can no longer be edited.</p>
@@ -95,6 +121,7 @@
       </li>
       {% endfor %}
     </ol>
+    {% elif not has_record %}<p class="thread-note">No activity record for this contact.</p>
     {% else %}<p class="thread-note">No posts, comments or reactions stored.</p>{% endif %}
     {% if record.profile_changes %}
     <h3 class="thread-part">Profile changes</h3>

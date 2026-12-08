@@ -1,8 +1,11 @@
-"""The Home screen's two buttons, run on the outreach service over MCP.
+"""The Home screen's two buttons and the Suggested screen's Send approved,
+run on the outreach service over MCP.
 
 **Get New Contacts** starts `get_contacts` (up to `MAX_PROFILES` profile
 views), then `classify_contacts` on exactly the profiles it stored.
 **Sync Messages** starts `sync_messages`, which also stages new replies.
+**Send approved** starts `send_messages` with `include_manual`, and follows
+each job it hands over to (`next_job_id`) before its 30-minute deadline.
 Every call passes `dry_run=False`: each step tool defaults to a dry run.
 
 One run at a time, held in memory (`Routine` on `app.state.routine`): the
@@ -37,6 +40,7 @@ MAX_PROFILES = 10
 ACTIONS = {
     "new-contacts": ("Get New Contacts", "get_contacts", {"max_profiles": MAX_PROFILES, "dry_run": False}),
     "sync-messages": ("Sync Messages", "sync_messages", {"classify": True, "dry_run": False}),
+    "send-approved": ("Send Approved", "send_messages", {"include_manual": True, "dry_run": False}),
 }
 
 #: How the panel names each step.
@@ -44,6 +48,7 @@ STEP_LABELS = {
     "get_contacts": "Load new contacts",
     "classify_contacts": "Classify them",
     "sync_messages": "Sync messages and stage replies",
+    "send_messages": "Send approved messages",
 }
 
 #: Plain names for the counts the steps return; any other key is shown with
@@ -65,6 +70,9 @@ LABELS = {
     "unknown_failed": "unclear sends marked failed",
     "classified": "classified",
     "new_leads": "new leads",
+    "sent": "messages sent",
+    "deferred": "waiting for tomorrow",
+    "queue": "queue now",
 }
 
 #: Result lists the panel leaves out: `get_contacts` lists every new
@@ -129,7 +137,12 @@ async def _start(app, run: Run, tool: str, arguments: dict) -> None:
 
 
 async def _next(app, run: Run, finished_step: dict) -> None:
-    """After a step succeeded: start the chain's next step, or finish."""
+    """After a step succeeded: start the chain's next step, follow a send
+    job's successor, or finish."""
+    result = finished_step["result"] or {}
+    if finished_step["tool"] == "send_messages" and result.get("stopped") == "handed_over" and result.get("next_job_id"):
+        run.steps.append({"tool": "send_messages", "job_id": result["next_job_id"], "status": None, "progress": None, "result": None})
+        return
     if finished_step["tool"] != "get_contacts":
         run.finished = True
         return

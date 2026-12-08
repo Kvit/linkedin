@@ -8,16 +8,18 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from lib.unipile import errors as unipile_errors
 from linkedinmcp import clients, clock, queue
 from tests.linkedinmcp.fake_firestore import FakeFirestore
 from tests.linkedinmcp.fake_unipile import FakeUnipile, chat, provider_id_of, seed_contact, seed_item, seed_message
 from tests.webapp.conftest import outreach_settings, webapp_settings
-from webapp import app as webapp_app, compose, projection, routine
+from webapp import app as webapp_app, compose, projection, routine, suggested
 
 NOW = datetime(2026, 9, 10, 12, 0, tzinfo=UTC)  # 07:00 in Chicago
 POSTED = datetime(2026, 9, 8, 15, 0, tzinfo=UTC)
 TOKEN = "form-token-0123456789"
 DRAFT = "Hi Ann, your post on denial appeals named the payer I hear about most."
+REPLY = "Hi Ann, happy to share the overview."
 
 
 @pytest.fixture
@@ -73,6 +75,31 @@ def client(db, linkedin, outreach):
 
 def _stored(db) -> dict:
     return db.collection("activity").document("ann").get().to_dict()
+
+
+def _manual(db, doc_id: str) -> list[dict]:
+    return [item for item in queue.items_for_contact(db, doc_id) if item.get("kind") == queue.MANUAL]
+
+
+def test_the_list_shows_drafts_and_queued_messages_with_a_view_switch(client, db):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY)  # pending
+    both = client.get("/suggested").text
+    assert REPLY[:30] in both and DRAFT[:40] in both and "Old Draft" in both
+    assert both.index(REPLY[:30]) < both.index(DRAFT[:40])  # queue rows first
+    assert "2 drafts, 1 queued" in both and ">pending<" in both and ">reply<" in both
+    queued = client.get("/suggested?show=queue").text
+    assert REPLY[:30] in queued and "Old Draft" not in queued
+    drafts = client.get("/suggested?show=drafts").text
+    assert REPLY[:30] not in drafts and "Old Draft" in drafts
+    assert REPLY[:30] in client.get("/suggested?show=bogus").text
+
+
+def test_send_approved_on_the_list_counts_and_starts_the_bulk_send(client, db, outreach):
+    assert "Send approved (0)</button>" in client.get("/suggested").text
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="follow_up")  # approved
+    assert "Send approved (1)</button>" in client.get("/suggested").text
+    client.post("/routine/send-approved", follow_redirects=False)
+    assert outreach == [("send_messages", {"include_manual": True, "dry_run": False})]
 
 
 def test_the_list_shows_every_draft_with_no_day_filter(client):
@@ -166,11 +193,12 @@ def test_approve_stores_an_approved_item_and_locks_the_page(client, db, linkedin
     stored = _stored(db)
     assert (stored["suggested_message"], stored["suggested_message_updated_at"], stored["suggested_message_approved_at"]) == (None, NOW, NOW)
     assert "suggested_message_sent_at" not in stored
-    page = client.get(response.headers["location"]).text  # the same page, the approved message locked
+    page = client.get(response.headers["location"]).text  # the same page, the approved message in the queue section
     assert "Approved at 07:00. It waits in the queue: nothing was sent." in page
-    assert f"readonly>{DRAFT}</textarea>" in page and "Status: approved." in page
-    assert "formaction" not in page and "Rework with AI</button>" not in page
-    assert 'href="/suggested/ann"' not in client.get("/suggested").text
+    assert "manual, approved, queued by webapp" in page and f">{DRAFT}</textarea>" in page
+    assert "it is the queued message above" in page and "Rework with AI</button>" not in page
+    listed = client.get("/suggested").text  # no longer a draft: a queue row
+    assert "<td>manual</td><td>approved</td>" in listed and listed.count('href="/suggested/ann"') == 1
 
 
 def test_the_suggested_page_shows_approve_before_send(client):
@@ -184,3 +212,122 @@ def test_a_refused_approve_on_the_suggested_page_offers_to_cancel_and_approve(cl
     response = client.post("/suggested/ann/approve", data={"text": DRAFT, "token": TOKEN})
     assert response.status_code == 200
     assert 'formaction="/suggested/ann/approve">Cancel it and approve mine</button>' in response.text
+
+
+def test_a_queued_reply_shows_above_the_draft_with_send_approve_and_reject(client, db):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY)
+    page = client.get("/suggested/ann").text
+    assert "Queued message" in page and "reply, pending, queued by agent" in page and f">{REPLY}</textarea>" in page
+    for action in ("queued/send", "queued/approve", "queued/reject"):
+        assert f"/suggested/ann/{action}" in page
+    assert page.index("Queued message") < page.index("data-saved=")
+
+
+def test_queued_send_cancels_the_item_and_sends_the_edited_text(client, db, linkedin, outreach):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY, tags=["stage-1"])
+    response = client.post("/suggested/ann/queued/send", follow_redirects=False,
+                           data={"text": "Hi Ann, edited.", "token": TOKEN, "queue_id": "agent:ann:20260910"})
+    assert response.headers["location"] == "/suggested/ann?sent=07%3A00&sync=started"
+    assert queue.get(db, "agent:ann:20260910")["status"] == "cancelled"
+    assert linkedin.messaging.attempts == [("send_message", "chat-1", "Hi Ann, edited.")]
+    [item] = _manual(db, "ann")
+    assert (item["status"], item["tags"]) == ("sent", ["manual", "stage-1"])
+    assert _stored(db)["suggested_message"] == DRAFT and "suggested_message_sent_at" not in _stored(db)
+
+
+def test_queued_approve_replaces_the_item_with_an_approved_manual_one(client, db, linkedin):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY)
+    response = client.post("/suggested/ann/queued/approve", follow_redirects=False,
+                           data={"text": REPLY, "token": TOKEN, "queue_id": "agent:ann:20260910"})
+    assert response.headers["location"] == "/suggested/ann?approved=07%3A00"
+    assert queue.get(db, "agent:ann:20260910")["status"] == "cancelled"
+    [item] = _manual(db, "ann")
+    assert (item["status"], item["approved_by"], item["text"]) == ("approved", "human", REPLY)
+    assert linkedin.messaging.attempts == []
+
+
+def test_reject_cancels_the_queued_item(client, db, linkedin):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY)
+    response = client.post("/suggested/ann/queued/reject", data={"queue_id": "agent:ann:20260910"}, follow_redirects=False)
+    assert response.headers["location"] == "/suggested/ann?rejected=07%3A00"
+    item = queue.get(db, "agent:ann:20260910")
+    assert (item["status"], item["cancel_reason"]) == ("cancelled", "rejected in the contacts webapp")
+    assert _stored(db)["suggested_message"] == DRAFT and linkedin.messaging.attempts == []
+    assert "Rejected at 07:00. Nothing was sent." in client.get(response.headers["location"]).text
+
+
+def test_rejecting_an_item_approved_here_restores_the_draft(client, db):
+    client.post("/suggested/ann/approve", data={"text": DRAFT, "token": TOKEN})
+    [item] = _manual(db, "ann")
+    page = client.get("/suggested/ann").text
+    assert "Queued message" in page and "Approved message</h2>" not in page  # shown once
+    client.post("/suggested/ann/queued/reject", data={"queue_id": item["id"]})
+    assert queue.get(db, item["id"])["status"] == "cancelled" and _stored(db)["suggested_message"] == DRAFT
+    assert f'data-saved="{DRAFT}"' in client.get("/suggested/ann").text  # editable again
+
+
+def test_a_contact_without_an_activity_record_opens_when_a_message_is_queued(client, db):
+    seed_contact(db, "bob", firstName="Bob", lastName="Ray")
+    assert client.get("/suggested/bob").status_code == 404
+    seed_item(db, "agent:bob:20260910", "bob", now=NOW, kind="reply", text=REPLY)
+    page = client.get("/suggested/bob").text
+    assert "Queued message" in page and "No activity record" in page and "/suggested/bob/save" not in page
+
+
+def test_a_queued_item_no_longer_open_is_refused(client, db, linkedin):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="follow_up", text=REPLY)
+    queue.cancel(db, "agent:ann:20260910", "test", NOW)
+    for action in ("send", "approve", "reject"):
+        response = client.post(f"/suggested/ann/queued/{action}",
+                               data={"text": REPLY, "token": TOKEN, "queue_id": "agent:ann:20260910"})
+        assert response.status_code == 200 and "no longer queued" in response.text
+    seed_item(db, "agent:bob:20260910", "bob", now=NOW, kind="follow_up")
+    response = client.post("/suggested/ann/queued/reject", data={"queue_id": "agent:bob:20260910"})
+    assert "no longer queued" in response.text and queue.get(db, "agent:bob:20260910")["status"] == "approved"
+    assert linkedin.messaging.attempts == [] and _manual(db, "ann") == []
+
+
+def test_a_queued_item_cancelled_after_the_first_check_is_not_sent(client, db, linkedin, monkeypatch):
+    item = seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="follow_up", text=REPLY)
+    queue.cancel(db, "agent:ann:20260910", "the sync found a reply", NOW)
+    monkeypatch.setattr(suggested, "_open_queued", lambda doc_id, queue_id: item)  # cancelled between the two reads
+    for action in ("send", "approve"):
+        response = client.post(f"/suggested/ann/queued/{action}",
+                               data={"text": REPLY, "token": TOKEN, "queue_id": "agent:ann:20260910", "confirm": "1"})
+        assert response.status_code == 200 and "no longer queued" in response.text
+    assert linkedin.messaging.attempts == [] and _manual(db, "ann") == []
+
+
+def test_a_queued_send_linkedin_refuses_shows_the_refusal_and_keeps_the_text(client, db, linkedin):
+    seed_item(db, "agent:ann:20260910", "ann", now=NOW, kind="reply", text=REPLY)
+    linkedin.messaging.send_error = unipile_errors.NotFound(status=404, title="no such chat")
+    response = client.post("/suggested/ann/queued/send",
+                           data={"text": "Hi Ann, edited.", "token": TOKEN, "queue_id": "agent:ann:20260910"})
+    assert response.status_code == 200 and "Not sent: LinkedIn answered NotFound." in response.text
+    assert ">Hi Ann, edited.</textarea>" in response.text
+
+
+def test_a_contact_without_an_activity_record_keeps_its_page_after_a_reject(client, db):
+    seed_contact(db, "bob", firstName="Bob", lastName="Ray")
+    seed_item(db, "agent:bob:20260910", "bob", now=NOW, kind="reply", text=REPLY)
+    page = client.post("/suggested/bob/queued/reject", data={"queue_id": "agent:bob:20260910"}).text
+    assert "Rejected at 07:00. Nothing was sent." in page and "Queued message" not in page
+    stale = client.post("/suggested/bob/queued/reject", data={"queue_id": "agent:bob:20260910"})
+    assert stale.status_code == 200 and "no longer queued" in stale.text
+
+
+def test_queued_buttons_keep_a_draft_newer_than_the_approval(client, db, linkedin, outreach):
+    client.post("/suggested/ann/approve", data={"text": DRAFT, "token": TOKEN})
+    client.post("/suggested/ann/save", data={"text": "Draft B"})  # newer activity, a newer draft
+    [first] = _manual(db, "ann")
+    client.post("/suggested/ann/queued/approve", data={"text": DRAFT, "token": "form-token-approve-1", "queue_id": first["id"]})
+    assert _stored(db)["suggested_message"] == "Draft B"
+    [second] = [item for item in _manual(db, "ann") if item["status"] == "approved"]
+    client.post("/suggested/ann/queued/send",
+                data={"text": DRAFT, "token": "form-token-send-00001", "queue_id": second["id"], "confirm": "1"})
+    assert linkedin.messaging.attempts == [("send_message", "chat-1", DRAFT)] and _stored(db)["suggested_message"] == "Draft B"
+    client.post("/suggested/ann/approve", data={"text": "Draft B", "token": "form-token-approve-2"})
+    client.post("/suggested/ann/save", data={"text": "Draft C"})
+    [third] = [item for item in _manual(db, "ann") if item["status"] == "approved"]
+    client.post("/suggested/ann/queued/reject", data={"queue_id": third["id"]})
+    assert _stored(db)["suggested_message"] == "Draft C"

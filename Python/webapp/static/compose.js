@@ -1,13 +1,12 @@
-// The message box of the Contact and Suggested screens: the character count,
+// The message boxes of the Contact and Suggested screens: the character count,
 // the AI button in place (Expand or Rework, with Undo), Cancel back to the
-// saved draft, a confirm before Clear, and buttons disabled once the form is
-// sent (after the submitter's value is taken, so "Cancel it and send mine"
-// still posts its item).
-(() => {
-  const form = document.querySelector(".compose-form");
-  if (!form) return;
+// saved draft, a confirm before Clear or Reject, and buttons disabled once the
+// form is sent (after the submitter's value is taken, so "Cancel it and send
+// mine" still posts its item). The Suggested screen's queued message box has
+// no AI button.
+for (const form of document.querySelectorAll(".compose-form")) {
   const box = form.elements.text;
-  const instructions = form.elements.instructions;  // Suggested screen only
+  const instructions = form.elements.instructions;  // Suggested screen's draft only
   const count = form.querySelector("[data-count]");
   const status = form.querySelector("[data-status]");
   const ai = form.querySelector("[data-ai-button]");
@@ -50,7 +49,7 @@
       ai.disabled = false;
     }
   };
-  ai.addEventListener("click", write);
+  ai?.addEventListener("click", write);
   // Enter in the instructions runs Rework instead of submitting the form.
   instructions?.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); write(); }
@@ -66,4 +65,4 @@
     if (question && !window.confirm(question)) { event.preventDefault(); return; }
     setTimeout(() => form.querySelectorAll("button").forEach((button) => { button.disabled = true; }), 0);
   });
-})();
+}

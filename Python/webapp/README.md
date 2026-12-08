@@ -23,6 +23,8 @@ Plan and stages: `docs/superpowers/plans/2026-09-16-contacts-webapp.md`.
 | Home | `/` | Total contacts; counts by industry, stage and handling (`none` = unset), each count a link to the Contacts list with that filter applied; the **Get New Contacts** and **Sync Messages** buttons with a panel of their progress and results |
 | Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name or headline |
 | Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the conversation as a thread, your messages on the right and theirs on the left, a divider for each day; queued messages; the profile summary. **Approve** stores the message for a later send |
+| Suggested | `/suggested?show=both\|drafts\|queue` | **Both** (the default), **Drafts** or **Queue**: every `outreach_queue` item in `pending` or `approved` (any kind: reply, follow_up, intro, manual), newest first, then every draft on an `activity` record, newest activity first. **Send approved (N)**, N the approved items, starts `send_messages` with `include_manual: true`: every due approved item, one a minute, at most 50; its progress shows on Home |
+| Suggested message | `/suggested/{doc_id}` | A queued message, editable, with **Reject**, **Approve** and **Send**; the draft with **Save**, **Clear**, **Rework with AI**, **Approve** and **Send**; what they did and the conversation. Opens without an `activity` record when a message is queued for them |
 | Documents | `/documents` | The files in `gs://rr-recovr-public/marketing/`, newest first: type, size, date, the main link with **Copy**, counted opens, number of sublinks, last open |
 | Document | `/documents/{file name}` | One file: its main link with its opens and bot requests, a form that creates a sublink for a label (a person who is not a contact, or a place), every sublink with its opens, and under each link its newest 20 requests |
 
@@ -143,11 +145,26 @@ characters, the limit the outreach service applies.
   Send's checks up to the LinkedIn call, except the account's (pauses,
   blocked writes) and the budget; an open item offers **Cancel it and
   approve mine**. On the Suggested screen it also clears the draft and sets
-  `suggested_message_approved_at`, and the page shows the approved message
-  locked with its queue status. The outreach service's `send_messages` sends
-  approved items only when called with `include_manual: true`. Deploy
-  `linkedin-outreach` before or with this webapp: an older outreach image
-  marks an approved manual item `skipped`.
+  `suggested_message_approved_at`; while that item is still `approved` the
+  page shows it in the Queued message section. The outreach service's
+  `send_messages` sends approved items only when called with
+  `include_manual: true`, which **Send approved** on the Suggested list
+  passes. Deploy `linkedin-outreach` before or with this webapp: an older
+  outreach image marks an approved manual item `skipped`.
+- **The Queued message section** of the Suggested page shows the contact's
+  newest `pending` or `approved` queue item, its text editable. **Send**
+  cancels it and sends the box's text now (Send's path, with the item as
+  `cancel_item`); **Approve** cancels it and stores the box's text as an
+  approved manual item; **Reject** cancels it (`cancel_reason: rejected in
+  the contacts webapp`). The new message carries `manual` plus the item's own
+  tags. For an item approved on this screen (tag `activity`), Send marks the
+  activity record sent and keeps any newer draft; Approve marks it approved
+  and Reject puts the text back as the draft, both only when no newer draft
+  is stored. An item already sent, cancelled, claimed or another contact's is
+  refused with "That message is no longer queued", up to the moment of the
+  write. When LinkedIn refuses a Send after the item was cancelled, the
+  Contact screen opens with the text and the refusal. Without an `activity`
+  record the page opens for any contact with queue items.
 
 **The look.** The colours are the two stains a pathology slide is read in:
 hematoxylin blue-violet for your messages and every action but Approve, which
@@ -290,9 +307,12 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.5.1`, revision `linkedin-contacts-00017-ws2`, deployed
-2026-12-08 16:34 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
-the Suggested list without its day filter. Before it, `v1.5.0`, revision
+**Running now:** `v1.6.0`, revision `linkedin-contacts-00018-ph4`, deployed
+2026-12-08 17:33 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
+queued messages on the Suggested screen (Both / Drafts / Queue, the Queued
+message section with Reject, Approve and Send) and **Send approved**. Before
+it, `v1.5.1`, revision `linkedin-contacts-00017-ws2`, 2026-12-08 16:34 (UTC):
+the Suggested list without its day filter; `v1.5.0`, revision
 `linkedin-contacts-00016-vr4`, 2026-12-08 16:12 (UTC): the search box over
 the Documents list; `v1.4.1`, revision
 `linkedin-contacts-00015-2s8`, and `v1.4.0`, revision

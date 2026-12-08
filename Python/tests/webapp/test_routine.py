@@ -91,6 +91,22 @@ def test_nothing_stored_starts_no_classification(client, outreach):
     assert "nothing to classify" in page.text and "http-equiv" not in page.text
 
 
+def test_send_approved_sends_manual_items_and_follows_a_handover(client, outreach):
+    response = client.post("/routine/send-approved", follow_redirects=False)
+    assert response.headers["location"] == "/"
+    assert outreach.started() == [("send_messages", {"include_manual": True, "dry_run": False})]
+
+    outreach.job("send_messages:1", "succeeded", {"sent": 29, "stopped": "handed_over", "next_job_id": "send_messages:2"})
+    page = client.get("/").text
+    assert 'http-equiv="refresh"' in page and "messages sent</td><td>29" in page
+    outreach.job("send_messages:2", "succeeded", {"sent": 4, "skipped": 0, "deferred": 1, "stopped": "idle",
+                                                  "queue": {"pending": 0, "approved": 1}})
+    page = client.get("/").text
+    assert ("get_job", {"job_id": "send_messages:2", "wait_seconds": 0}) in outreach.calls
+    assert "messages sent</td><td>4" in page and "Press Refresh" in page and "http-equiv" not in page
+    assert "approved 1" in page
+
+
 def test_a_refused_start_or_a_failed_job_is_shown_and_ends_the_run(client, outreach):
     outreach.starts["sync_messages"] = {"ok": False, "reason": "not_started", "job_id": "x", "error": "RetryError"}
     client.post("/routine/sync-messages")
