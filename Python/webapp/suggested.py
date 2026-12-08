@@ -52,6 +52,9 @@ FACTS = (
 
 NO_RECORD = "No activity record for this contact."
 
+#: The list has no day filter: `last_activity` is the contact's own LinkedIn date, years old for some drafts.
+ALL_DAYS = 36_500
+
 
 def rework_instructions(max_chars: int) -> str:
     """The system instruction for **Rework with AI**."""
@@ -163,17 +166,16 @@ def _approved_item(db, doc_id: str) -> dict | None:
 
 
 @router.get("/suggested")
-def suggested_list(request: Request, days: int = 15):
-    """The drafts of contacts active in the last `days` days, newest activity first."""
-    days = min(max(days, 1), get_activity.MAX_RECENCY_DAYS)
+def suggested_list(request: Request):
+    """Every draft, newest activity first."""
     rows = get_activity.activity_summary(
-        clients.firestore_client(), freshness=days, has_suggested_message=True, now=clock.utcnow()
+        clients.firestore_client(), freshness=ALL_DAYS, has_suggested_message=True, now=clock.utcnow()
     )
     frame = request.app.state.contacts.frame
     for row in rows:
         row["stage"] = (projection.contact_row(frame, row["doc_id"]) or {}).get("pipeline_stage")
     return render.templates.TemplateResponse(
-        request, "suggested.html", render.page_context(request, rows=rows, days=days)
+        request, "suggested.html", render.page_context(request, rows=rows)
     )
 
 

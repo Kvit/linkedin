@@ -37,7 +37,7 @@ def db(monkeypatch):
         "profile_changes": [], "errors": [],
     })
     db.collection("activity").document("old").set({
-        "doc_id": "old", "name": "Old Draft", "last_activity": NOW - timedelta(days=40), "suggested_message": "Old one",
+        "doc_id": "old", "name": "Old Draft", "last_activity": NOW - timedelta(days=2000), "suggested_message": "Old one",
     })
     monkeypatch.setattr(clients, "firestore_client", lambda: db)
     monkeypatch.setattr(clock, "utcnow", lambda: NOW)
@@ -75,11 +75,11 @@ def _stored(db) -> dict:
     return db.collection("activity").document("ann").get().to_dict()
 
 
-def test_the_list_shows_the_drafts_of_recent_activity(client):
+def test_the_list_shows_every_draft_with_no_day_filter(client):
     page = client.get("/suggested").text
     assert 'href="/suggested/ann" target="_blank"' in page and "prospect" in page and DRAFT[:40] in page
-    assert "1 draft," in page and "Old Draft" not in page
-    assert "Old Draft" in client.get("/suggested?days=60").text
+    assert "2 drafts," in page and "Old Draft" in page  # activity 2,000 days old
+    assert 'name="days"' not in page
 
 
 def test_the_page_shows_the_draft_and_what_they_did_newest_first(client):
@@ -146,7 +146,7 @@ def test_send_tags_the_message_and_records_the_send_on_the_activity_record(clien
     page = client.get(response.headers["location"]).text  # the same page, the message locked
     assert "Sent at 07:00. Sync Messages started" in page and f"readonly>{DRAFT}</textarea>" in page
     assert "formaction" not in page and "Rework with AI</button>" not in page
-    assert "0 drafts," in client.get("/suggested").text
+    assert 'href="/suggested/ann"' not in client.get("/suggested").text
 
 
 def test_a_refused_send_keeps_the_text_and_records_nothing(client, db, linkedin, outreach):
@@ -170,7 +170,7 @@ def test_approve_stores_an_approved_item_and_locks_the_page(client, db, linkedin
     assert "Approved at 07:00. It waits in the queue: nothing was sent." in page
     assert f"readonly>{DRAFT}</textarea>" in page and "Status: approved." in page
     assert "formaction" not in page and "Rework with AI</button>" not in page
-    assert "0 drafts," in client.get("/suggested").text
+    assert 'href="/suggested/ann"' not in client.get("/suggested").text
 
 
 def test_the_suggested_page_shows_approve_before_send(client):

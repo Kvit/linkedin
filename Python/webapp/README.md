@@ -62,7 +62,8 @@ of that tab (`static/selected-row.js`, kept per browser tab). A click on a colum
 heading sorts the Documents list (latest update on top by default) and a
 file's Sublinks table (newest first by default), as on the Contacts list; a
 second click turns the order, and a row with no value in that column comes
-last.
+last. The Suggested list has no day filter: it shows every draft, newest
+activity first, also when the contact's activity is years old.
 The search box over the Documents list hides, as you type, every file whose
 name and type do not hold all the words typed (case ignored, `_ - .` count
 as spaces); the words stay for that browser tab, also after a sort
@@ -289,9 +290,11 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.5.0`, revision `linkedin-contacts-00016-vr4`, deployed
-2026-12-08 16:12 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
-the search box over the Documents list. Before it, `v1.4.1`, revision
+**Running now:** `v1.5.1`, revision `linkedin-contacts-00017-ws2`, deployed
+2026-12-08 16:34 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
+the Suggested list without its day filter. Before it, `v1.5.0`, revision
+`linkedin-contacts-00016-vr4`, 2026-12-08 16:12 (UTC): the search box over
+the Documents list; `v1.4.1`, revision
 `linkedin-contacts-00015-2s8`, and `v1.4.0`, revision
 `linkedin-contacts-00014-2j6`, both 2026-11-26: the Approve button;
 `v1.3.0`, revision `linkedin-contacts-00013-qrc`, deployed
