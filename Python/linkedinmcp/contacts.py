@@ -408,7 +408,7 @@ def _report_values(analysis: dict) -> tuple[str | None, str | None, str | None]:
     return analysis.get("industry") or None, handling or None, analysis.get("pipeline_stage") or None
 
 
-def _fields_by_id(db, collection_name: str, doc_ids: list[str], fields: list[str]) -> dict[str, dict]:
+def fields_by_id(db, collection_name: str, doc_ids: list[str], fields: list[str]) -> dict[str, dict]:
     """`{doc_id: {field: value}}` of `fields`, for each of `doc_ids` whose
     document exists -- `get_all` in pages of `_ID_PAGE`."""
     collection = db.collection(collection_name)
@@ -502,8 +502,8 @@ def contact_report(
 
     page = matched[offset:offset + limit]
     page_ids = [doc_id for doc_id, _data in page]
-    queued_by_id = _fields_by_id(db, fetch_queue.FETCH_COLLECTION, page_ids, ["connected_at"])
-    extracted_by_id = _fields_by_id(db, EXTRACTED_COLLECTION, page_ids, ["fullName", "connect"])
+    queued_by_id = fields_by_id(db, fetch_queue.FETCH_COLLECTION, page_ids, ["connected_at"])
+    extracted_by_id = fields_by_id(db, EXTRACTED_COLLECTION, page_ids, ["fullName", "connect"])
 
     rows = []
     for doc_id, data in page:
@@ -640,13 +640,13 @@ def get_conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
 
 def names_of(db, analysis: dict[str, dict]) -> dict[str, str | None]:
     """`{doc_id: name}` for `analysis` rows, `extracted.fullName` the fallback."""
-    extracted = _fields_by_id(db, EXTRACTED_COLLECTION, list(analysis), ["fullName"])
+    extracted = fields_by_id(db, EXTRACTED_COLLECTION, list(analysis), ["fullName"])
     return {doc_id: _name(data, extracted.get(doc_id, {})) for doc_id, data in analysis.items()}
 
 
 def contact_names(db, doc_ids: list[str]) -> dict[str, str | None]:
     """`{doc_id: name}` of the contacts that exist."""
-    return names_of(db, _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName"]))
+    return names_of(db, fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName"]))
 
 
 def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
@@ -654,7 +654,7 @@ def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
 
     `email` is the first non-empty of `EMAIL_FIELDS`, else `None`.
     """
-    analysis = _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName", *EMAIL_FIELDS])
+    analysis = fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName", *EMAIL_FIELDS])
     names = names_of(db, analysis)
     found = {}
     for doc_id, data in analysis.items():

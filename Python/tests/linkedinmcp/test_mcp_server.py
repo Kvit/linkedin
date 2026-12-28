@@ -195,7 +195,7 @@ AGENT_WRITE_TOOLS = frozenset({
 #: called by a person, never by an unattended agent.
 HUMAN_TOOLS = frozenset({
     "answer_decision", "approve_queued", "reject_queued", "pause", "resume",
-    "clear_writes_block", "set_require_approval", "clear_handling", "update_contact",
+    "clear_writes_block", "set_require_approval", "clear_handling", "update_contact", "read_tracker",
 })
 
 #: The process steps (MCP v2, and `send_messages` since 2026-09-14): each
@@ -207,20 +207,20 @@ PROCESS_TOOLS = frozenset({
 
 @pytest.mark.anyio
 async def test_tool_set_is_exact(env, fake_db):
-    """The service exposes exactly forty tools: `get_status` and thirteen
-    read-only tools, eleven agent-side write tools, nine human-side tools and
+    """The service exposes exactly forty-one tools: `get_status` and thirteen
+    read-only tools, eleven agent-side write tools, ten human-side tools and
     the six process steps (MCP v2, `send_messages`, `contact_report` since
     2026-09-15, the three activity tools since 2026-09-19, the three
     document tools since 2026-11-10, `get_starred_conversations` since
-    2026-11-21, `update_contact` since 2026-11-26, and `email_people` and
-    `store_emails` since 2026-12-28). Ledger ruling P2-11: this pins the
+    2026-11-21, `update_contact` since 2026-11-26, and `email_people`,
+    `store_emails` and `read_tracker` since 2026-12-28). Ledger ruling P2-11: this pins the
     exact set, so a task adding a tool has to change this line and justify
     it.
     """
     async with Client(mcp_server.mcp) as client:
         tools = await client.list_tools()
     assert {tool.name for tool in tools} == READ_TOOLS | AGENT_WRITE_TOOLS | HUMAN_TOOLS | PROCESS_TOOLS
-    assert len(tools) == 40
+    assert len(tools) == 41
     assert all(tool.description for tool in tools), "every tool's docstring is what the agent reads"
 
 
@@ -1872,6 +1872,22 @@ async def test_a_bad_mailbox_or_time_stores_nothing(write_db):
         payload = await call_tool(tool, args)
         assert (payload["ok"], payload["reason"]) == (False, "invalid")
     assert store_snapshot(write_db) == before
+
+
+@pytest.mark.anyio
+async def test_read_tracker_is_a_preview_unless_told(write_db):
+    seed_contact(write_db, "ann", firstName="Ann", pipeline_stage="lead")
+    before = store_snapshot(write_db)
+    args = {"entries": [{"name": "Ann Lee", "doc_id": "ann", "next_step": "Call"}], "sheet_url": "https://claude.ai/s/1"}
+
+    preview = await call_tool("read_tracker", args)
+    assert (preview["ok"], preview["dry_run"], len(preview["matched"])) == (True, True, 1)
+    assert store_snapshot(write_db) == before
+    assert (await call_tool("read_tracker", {**args, "dry_run": False}))["stored"] == 1
+    assert (await call_tool("get_contact", {"doc_id": "ann"}))["next_step"] == "Call"
+
+    refused = await call_tool("read_tracker", {**args, "entries": [], "complete": True})
+    assert (refused["ok"], refused["reason"]) == (False, "invalid")
 
 
 # --- process steps and get_job (MCP v2) -------------------------------------------

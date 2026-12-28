@@ -105,7 +105,7 @@ from lib.unipile import errors as unipile_errors
 from lib.unipile.config import UnipileSettings
 
 from linkedinmcp import clients, clock, contacts, decisions, documents, emails, fetch_queue, guards, monitor, queue
-from linkedinmcp import settings as cfg, state, workflows
+from linkedinmcp import settings as cfg, state, tracker, workflows
 
 #: `mask_error_details` (ruling P5-4): an exception a tool did not turn into
 #: a result reaches the client as `Error calling tool '<name>'` only; its
@@ -1715,6 +1715,40 @@ def update_contact(
     if written is None:
         return {"ok": False, "reason": "not_found"}
     return {"ok": True, "updated": {name: written["update"][name] for name in values}, "cancelled": written["cancelled"]}
+
+
+@mcp.tool
+def read_tracker(
+    entries: list[tracker.Entry], sheet_url: str, complete: bool = False, dry_run: bool = True,
+) -> dict[str, Any]:
+    """HUMAN-SIDE: call only at the direction of the person driving this
+    session. Copy the user's tracker Sheet onto the people in it, so the
+    contact page shows their status, next step and date. The Sheet itself is
+    never changed, no contact is created, no stage or handling is touched.
+
+    Read the Sheet with the Claude Docs connector and send one entry per
+    person: split a row that names several people. `name`, and what the row
+    has of `company`, `profile_url`, `status`, `next_step`, `follow_up_on`
+    (`YYYY-MM-DD`) and `emails`. Give `doc_id` only for a match the user
+    confirmed. `sheet_url` is the link to the Sheet.
+
+    Run the preview first (`dry_run`, the default) and show the user `matched`
+    (check `stage`, `handling` and `message_after_follow_up`, a LinkedIn message
+    later than the step's date), `unmatched` (nobody has that link or address:
+    ask whether they are a known contact, or for `add_person`) and
+    `conflicts`. Store with `dry_run=false` only after the user approved it.
+
+    `complete` says that `entries` is the whole tracker: people no longer in it
+    lose the copy (`released`), and their step and date are edited in the app.
+    Never pass it for a part of the Sheet.
+    """
+    try:
+        result = tracker.read(
+            clients.firestore_client(), entries, sheet_url=sheet_url, complete=complete, dry_run=dry_run, now=clock.utcnow(),
+        )
+    except ValueError as error:
+        return _invalid(f"{error} is empty.")
+    return {"ok": True, **result}
 
 
 # =============================================================================
