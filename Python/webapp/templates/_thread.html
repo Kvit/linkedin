@@ -25,7 +25,8 @@
       {% if entry.subject %}<p class="subject">{{ entry.subject }}</p>{% endif %}
       <p>{{ entry.text }}</p>
       {% if entry.url and entry.url.startswith("https://mail.google.com/") %}
-      <a class="entry-action" href="{{ entry.url }}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>
+      <a class="entry-action" href="{{ entry.url }}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>{% if entry.trimmed %} <span class="entry-hint">quoted part left out</span>{% endif %}
+
       {% elif entry.side == "note" and can_log %}
       <form method="post" action="/contacts/{{ contact.doc_id|urlencode }}/log/{{ entry.id|urlencode }}/remove" onsubmit="return confirm('Remove this note? It cannot be brought back.')">
         <button type="submit" class="link entry-action">Remove</button>

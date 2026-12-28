@@ -92,15 +92,16 @@ it the page says the bucket could not be listed.
 **The conversation** is one list by date: LinkedIn messages, emails, calls and
 meetings, each named by its channel, with its line breaks. With more than one
 channel, buttons show one at a time. An email shows its subject and a link that
-opens it in Gmail; the part it quotes is left out. What another person in an
-email wrote carries their name. All of it is shown; Gemini and Claude read the
-newest 20,000 characters. LinkedIn messages come from Sync Messages. Emails come
+opens it in Gmail; the part it quotes is left out, and the entry says so. What
+another person in an email wrote carries their name. All of it is shown and read
+for the stage; Claude and the two AI buttons read the newest 20,000 characters.
+LinkedIn messages come from Sync Messages. Emails come
 from a Claude session that you ask to copy them: this app has no access to
 Gmail, and the line under the heading says how far the copy goes. **Log a call
 or a meeting** adds your note; **Remove** deletes it again.
 
 **Next step.** What to do next, on which day, and notes. **Done** clears the
-step and the day; the notes stay. For a person in the tracker Sheet the step and
+step and the day, and saves the notes. For a person in the tracker Sheet the step and
 the day come from the tracker and are edited there; the page shows them, the
 time they were read and a link to the Sheet.
 

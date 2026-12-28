@@ -63,7 +63,7 @@ def _in_scope(db) -> dict[str, dict]:
     from google.cloud.firestore_v1.base_query import FieldFilter
 
     collection = db.collection(contacts.ANALYSIS_COLLECTION)
-    fields = [*contacts.EMAIL_FIELDS, "tracker", "firstName", "lastName", "email_copied"]
+    fields = [*contacts.EMAIL_FIELDS, "tracker", "firstName", "lastName", "email_copied", "addresses_added_at"]
     found = {}
     for one in (
         FieldFilter("pipeline_stage", "==", "lead"),
@@ -77,10 +77,20 @@ def _in_scope(db) -> dict[str, dict]:
 
 def copied_through(analysis: dict) -> datetime | None:
     """The time up to which a person's mail was copied. `None` when it never
-    was, or when they have an address that was not searched then."""
+    was, when they have an address that was not searched then, or when they got
+    one since: a copy deleted with an earlier address is not here any more."""
     copied = analysis.get("email_copied") or {}
+    through, added = copied.get("through"), analysis.get("addresses_added_at")
     searched = {*(copied.get("addresses") or []), copied.get("mailbox")}
-    return copied.get("through") if contacts.addresses(analysis) <= searched else None
+    if through is None or (added is not None and through <= added) or not contacts.addresses(analysis) <= searched:
+        return None
+    return through
+
+
+def added_addresses(before: dict, update: dict, now: datetime) -> dict:
+    """`{"addresses_added_at": now}` when `update` gives the person an address
+    they did not have, else `{}`. It makes their whole mail be read again."""
+    return {"addresses_added_at": now} if contacts.addresses({**before, **update}) - contacts.addresses(before) else {}
 
 
 def people(db, *, mailbox: str) -> dict:
@@ -152,7 +162,7 @@ def store(db, messages: list[Message], *, mailbox: str, finished: list[str], thr
         if not listed & readable:
             refused.append({"id": message.id, "reason": "nobody_in_scope"})
             continue
-        text, trimmed = cut_quoted(message.text)
+        text, trimmed = cut_quoted(message.text, message.subject)
         documents[document_id(message.id)] = {
             "channel": "email",
             "contact_doc_ids": _owners(book, listed, own),
@@ -216,9 +226,10 @@ def _write(db, writes: list[tuple], *, merge: bool = False) -> None:
         batch.commit()
 
 
-def retag(db, changed: set[str]) -> None:
+def retag(db, changed: set[str], book: dict[str, set[str]] | None = None, *, dry_run: bool = False) -> int:
     """Work out again whose emails those are that hold a `changed` address,
-    and delete the ones that belong to nobody."""
+    and delete the ones that belong to nobody. Returns how many that is; with
+    `dry_run`, for the addresses in `book`, and nothing is written."""
     from google.cloud.firestore_v1.base_query import FieldFilter
 
     collection = db.collection(COMMUNICATIONS_COLLECTION)
@@ -228,18 +239,20 @@ def retag(db, changed: set[str]) -> None:
         for snapshot in query.select(["addresses", "from_address", "mailbox"]).stream():
             found[snapshot.id] = snapshot.to_dict() or {}
     if not found:
-        return
-    book = contacts.address_book(db)
+        return 0
+    book = contacts.address_book(db) if book is None else book
     writes = []
     for copy_id, body in found.items():
         own = body.get("mailbox") or ""
         owners = _owners(book, body["addresses"], own)
         update = {"contact_doc_ids": owners, "from_doc_ids": _owners(book, [body["from_address"]], own)}
         writes.append((collection.document(copy_id), update if owners else None))
-    _write(db, writes, merge=True)
+    if not dry_run:
+        _write(db, writes, merge=True)
+    return sum(body is None for _reference, body in writes)
 
 
-def set_addresses(db, doc_id: str, email1: str, email2: str) -> dict | None:
+def set_addresses(db, doc_id: str, email1: str, email2: str, *, now: datetime) -> dict | None:
     """Store the contact's two addresses, `""` for none, and give the stored
     emails to their people again. Returns what was written, or `None` when
     there is no such contact. Raises `ValueError` naming a bad field."""
@@ -253,6 +266,6 @@ def set_addresses(db, doc_id: str, email1: str, email2: str) -> dict | None:
     if not snapshot.exists:
         return None
     before = snapshot.to_dict() or {}
-    reference.set(update, merge=True)
+    reference.set({**update, **added_addresses(before, update, now)}, merge=True)
     retag(db, contacts.addresses(before) ^ contacts.addresses({**before, **update}))
     return update

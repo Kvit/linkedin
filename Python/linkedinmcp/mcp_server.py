@@ -337,26 +337,24 @@ def list_contacts(
     starred: bool = False,
 ) -> dict[str, Any]:
     """List contacts from the `analysis` collection, most recently active
-    first (the later of when they last replied and when they were last
-    messaged).
+    first on any channel. `last_sent_date` and `last_reply_date` are
+    LinkedIn's; `last_talked_at`, in a row that has one, is the newest email,
+    call or meeting.
 
     Filters combine (all given ones apply together): `stage` is the pipeline
     stage (`prospect`, `lead`, `soft_no`, `reject`, `not_relevant`,
     `unknown`); `industry` an exact match; `since` an ISO date
-    (`"2026-09-01"`) meaning "replied on or after local midnight of that
-    date"; `needs_touch` restricts to prospects who are actually due for a
+    (`"2026-09-01"`): replied, on LinkedIn or by email, on or after local
+    midnight of that date; `needs_touch` prospects due for a LinkedIn
     follow-up (sent before, enough days have passed, no newer reply, under
-    the touch cap, not held back, not already queued). Defaults to the 25
-    most recently active contacts with no filter; `limit` is capped at 100.
+    the touch cap, not held back, not already queued). `limit` is capped at 100.
 
     `tags` (campaign tracking, e.g. `["recovr", "stage-1"]`) restricts to
     contacts this service sent a message carrying ALL of those tags; each
     row then adds `tagged: {"sent_at", "replied"}` -- the newest such
     message, and whether they replied after it. `replied` (only with
-    `tags`) keeps those who did (`true`) or did not (`false`). So
-    `list_contacts(tags=["recovr", "stage-1"], replied=false,
-    needs_touch=true)` is everyone who has not answered that step and is
-    due its follow-up.
+    `tags`) keeps those who did (`true`) or did not (`false`): with
+    `needs_touch=true`, everyone due that step's follow-up.
 
     `opened_document` keeps the contacts who opened a document sublink
     (`create_document_links`) after your last message and have not replied
@@ -648,7 +646,10 @@ def get_conversation(doc_id: str) -> dict[str, Any]:
 def email_people(mailbox: str) -> dict[str, Any]:
     """Whose emails to read in Gmail, before `store_emails` stores copies of
     them: contacts at stage `lead`, with a follow-up date, or in the tracker.
-    `mailbox` is the address of the user's Gmail account you read.
+    `mailbox` is the address of the Gmail account you read: the user's
+    `@pinnacleservice.co` account, the only one they approved. When several
+    Gmail accounts are connected, find that one first; another only when the
+    user asks for it.
 
     Returns `people` (`doc_id`, `name`, `addresses`, `copied_through`),
     `without_address` (names), `own_address` (names of people whose contact
@@ -1852,8 +1853,11 @@ def read_tracker(
     confirmed. `sheet_url` is the link to the Sheet.
 
     Run the preview first (`dry_run`, the default) and show the user `matched`
-    (check `stage`, `handling` and `message_after_follow_up`, a LinkedIn message
-    later than the step's date), `unmatched` (nobody has that link or address:
+    (check `stage`, `handling`, `message_after_follow_up`, a LinkedIn message
+    later than the step's date, and `old_address_kept`: the contact still has
+    an address the Sheet no longer has, so ask whether to remove it on the
+    contact page), `emails_deleted` (how many stored emails would belong to
+    nobody and be deleted here; Gmail keeps them), `unmatched` (nobody has that link or address:
     ask whether they are a known contact, or for `add_person`) and
     `conflicts`. Store with `dry_run=false` only after the user approved it.
 

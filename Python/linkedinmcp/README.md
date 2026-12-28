@@ -308,18 +308,20 @@ decision inbox and the fetch queue.
 
 **`list_contacts(stage=None, industry=None, since=None, needs_touch=False, limit=25, tags=None, replied=None, opened_document=False, starred=False)`**
 The working list: contacts most recently active first, where "active" is the
-later of when they last replied and when you last messaged them. `stage` is the
+later of when they last replied and when you last messaged them, emails, calls
+and meetings included (`last_talked_at` in a row is the newest of those; the
+other two dates are LinkedIn's). `stage` is the
 pipeline stage (`prospect`, `lead`, `soft_no`, `reject`, `not_relevant`,
 `unknown`) -- `stage="lead"` is how a session finds who to answer.
 `needs_touch=True` narrows to prospects genuinely due a follow-up (messaged
 before, enough days since, no newer reply from them, under the touch cap, not
-held, nothing already queued). `since` is an ISO date meaning "replied on or
-after local midnight of that day". `tags` restricts to contacts sent a message
+held, nothing already queued). `since` is an ISO date meaning "replied, on
+LinkedIn or by email, on or after local midnight of that day". `tags` restricts to contacts sent a message
 carrying **all** those campaign tags, and `replied` (only with `tags`) keeps
 those who answered it or those who did not. `opened_document=True` is the
 follow-up list for documents: contacts who opened a document sublink after your
 last LinkedIn message and have not replied since, at any stage and with no wait,
-not held and with nothing queued, newest open first. The service sees LinkedIn
+not held and with nothing queued, newest open first. This filter looks at LinkedIn
 messages only, so a contact who answered by email stays on it until you set the
 handling. A row of a contact with an open adds `last_document_open_at` and
 `last_opened_document`. `starred=True` keeps the contacts whose LinkedIn
@@ -511,14 +513,16 @@ Emails, calls and meetings are in the Firestore collection `communications`
 | `contact_doc_ids` | the contacts it belongs to; for an email, everyone whose address is in it |
 | `from_doc_ids`, `from_name`, `from_address` | who wrote the email |
 | `is_sender` | 1 when you wrote the email, 0 when not, null for a call or a meeting |
-| `timestamp`, `subject`, `text` | `text` without the quoted part of an email (`trimmed` says that something was cut) |
+| `timestamp`, `subject`, `text` | `text` without the quoted part of an email (`trimmed` says that something was cut); a forwarded email is kept whole |
 | `addresses`, `mailbox`, `url`, `chat_id`, `copied_at` | an email's participants, the mailbox it was read in, its Gmail link and thread, and when it was copied |
 | `created_by`, `created_at` | who logged the call or the meeting |
 
 **`email_people(mailbox)`**
 Whose mail to read: contacts at stage `lead`, with a follow-up date, or in the
 tracker, each with `addresses` and `copied_through`. Your own address is never in
-it. `without_address` and `own_address` name the contacts to correct.
+it. `without_address` and `own_address` name the contacts to correct. You approved
+one mailbox, the `@pinnacleservice.co` account. Someone who gets a new address is
+read again from the start.
 
 **`store_emails(messages, mailbox, finished, through)`**
 Stores the copies. An email in which none of those people takes part is refused.
@@ -533,8 +537,11 @@ To copy new email, ask a Claude session: "copy the new emails of the people in
 Copies the tracker Sheet onto the people in it: status, next step, date and
 addresses. A Claude session reads the Sheet and sends one entry per person; the
 Sheet is never changed. A person is found by `doc_id`, then by profile link, then
-by address. Run the preview, check `matched`, `unmatched` and `conflicts`, then
-run it with `dry_run=false`. `complete=true` says that the entries are the whole
+by address. Run the preview, check `matched`, `unmatched`, `conflicts` and
+`emails_deleted` (stored emails that would belong to nobody), then run it with
+`dry_run=false`. An address that you correct in the Sheet is added to the contact;
+the earlier one stays, and `old_address_kept` says so: remove it on the contact
+page when it is wrong. `complete=true` says that the entries are the whole
 Sheet: people no longer in it lose the copy. While someone is in the tracker,
 their next step and date are edited there.
 
@@ -1446,9 +1453,9 @@ uv run pytest tests/linkedinmcp
 | `test_queue.py` | 79 | Every legal transition, the create-only ids, the atomic settle, campaign tags. |
 | `test_decisions.py` | 24 | Questions, create-only alerts, answering and marking applied. |
 | `test_guards.py` | 62 | All 22 reason codes, checking order, purity, DST handling, and the Unicode link-detection hardening. |
-| `test_contacts.py` | 92 | `list_contacts` filters (the default page counting a send as activity), `needs_touch`, `get_contact`, `get_conversation`, `contact_report` filters, `none`, paging, the connection date (fetch queue, then LinkedIn Helper) and name joins, counts and refusals, and that no PII leaks. |
-| `test_emails.py` | 18 | `email_people`, `store_emails`: who is in scope, whose email it is, the quoted part cut off, an address correction, and the copies nobody owns deleted. |
-| `test_tracker.py` | 21 | `read_tracker`: matching by id, link and address, each conflict reason, the preview that writes nothing, a whole Sheet releasing people. |
+| `test_contacts.py` | 93 | `list_contacts` filters (the default page counting a send as activity), `needs_touch`, `get_contact`, `get_conversation`, `contact_report` filters, `none`, paging, the connection date (fetch queue, then LinkedIn Helper) and name joins, counts and refusals, and that no PII leaks. |
+| `test_emails.py` | 25 | `email_people`, `store_emails`: who is in scope, whose email it is, the quoted part cut off, an address correction, and the copies nobody owns deleted. |
+| `test_tracker.py` | 24 | `read_tracker`: matching by id, link and address, each conflict reason, the preview that writes nothing, a whole Sheet releasing people. |
 | `test_fetch_queue.py` | 44 | Create-only enqueue, the slug rules, fetch ordering, and the three outcome recorders. |
 | `test_fetching.py` | 105 | The full fetch/store/classify outcome table, budget reconciliation, charging rules, and no fetch while writes are blocked. |
 | `test_jobs.py` | 48 | Shared job helpers: run records, the failure alert, the webhook, the default classifier. |
@@ -1458,7 +1465,7 @@ uv run pytest tests/linkedinmcp
 | `test_run_jobs.py` | 17 | The CLI and the `run()` it shares with `POST /jobs/{job}`. |
 | `test_fake_firestore.py` | 60 | The in-memory Firestore itself: real transactions, simulated contention, ordering rules, document-id queries, and `array_contains`. |
 
-**1136 tests** in this package; **1614 passed, 15 deselected** for the whole repo
+**1147 tests** in this package; **1635 passed, 15 deselected** for the whole repo
 (`uv run --no-sync pytest -q`). No test touches Firestore, Unipile, Gemini or the
 network, and none reads your `.env`.
 

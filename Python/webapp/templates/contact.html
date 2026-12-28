@@ -34,7 +34,7 @@
     <label>Notes <textarea name="notes" rows="4">{{ contact.notes or "" }}</textarea></label>
     <div class="side-bar">
       <button type="submit">{{ "Save notes" if in_tracker else "Save" }}</button>
-      {% if follow_up.source == "app" %}<button type="submit" class="success" formaction="{{ base }}/done" title="Clear the step and its date; the notes stay as they were saved">Done</button>{% endif %}
+      {% if follow_up.source == "app" %}<button type="submit" class="success" formaction="{{ base }}/done" title="Clear the step and its date; the notes are saved">Done</button>{% endif %}
     </div>
   </form>
 </section>

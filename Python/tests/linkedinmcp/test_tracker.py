@@ -82,9 +82,11 @@ def test_the_preview_writes_nothing_and_shows_what_to_check(db):
     )
     assert result["matched"] == [
         {"entry": 1, "name": "Bob R", "doc_id": "bob", "contact": "Bob", "by": "doc_id", "stage": "prospect",
-         "handling": "manual", "status": "Replied", "follow_up_on": "2026-09-09", "message_after_follow_up": True},
+         "handling": "manual", "status": "Replied", "follow_up_on": "2026-09-09", "message_after_follow_up": True,
+         "old_address_kept": False},
         {"entry": 2, "name": "Somebody", "doc_id": "ann-lee", "contact": "Ann Lee", "by": "doc_id", "stage": "lead",
-         "handling": None, "status": None, "follow_up_on": "2026-09-14", "message_after_follow_up": False},
+         "handling": None, "status": None, "follow_up_on": "2026-09-14", "message_after_follow_up": False,
+         "old_address_kept": False},
     ]
     assert (result["dry_run"], result["stored"]) == (True, 0) and store_snapshot(db) == before
 
@@ -97,7 +99,7 @@ def test_the_copy_is_stored_and_stage_and_handling_are_never_changed(db):
     assert result["stored"] == 1
     assert analysis(db, "bob") == {
         "firstName": "Bob", "pipeline_stage": "prospect", "handling": "manual", "last_reply_date": NOW,
-        "company": "Acme", "email1": "bob@acme.com", "email2": "bob@home.com", "tracker_read_at": NOW,
+        "company": "Acme", "email1": "bob@acme.com", "email2": "bob@home.com", "tracker_read_at": NOW, "addresses_added_at": NOW,
         "tracker": {
             "sheet_url": SHEET, "company": "Acme", "status": "Replied", "next_step": "Call", "follow_up_on": "2026-09-14",
             "emails": ["bob@acme.com", "bob@home.com", "bob@old.com"],
@@ -141,6 +143,42 @@ def test_an_address_the_tracker_adds_takes_its_stored_mail(db):
     read(db, {"doc_id": "bob", "emails": ["bob@acme.com"]})
     [copy] = db.collection("communications").stream()
     assert copy.to_dict()["contact_doc_ids"] == ["ann-lee", "bob"]
+
+
+def test_an_address_the_sheet_no_longer_has_is_reported(db):
+    """It stays on the contact: it can be their old address or another person's."""
+    read(db, {"doc_id": "bob", "emails": ["wrong@x.com"]})
+    assert read(db, {"doc_id": "bob", "emails": ["wrong@x.com"]}, dry_run=True)["matched"][0]["old_address_kept"] is False
+    assert read(db, {"doc_id": "bob"}, dry_run=True)["matched"][0]["old_address_kept"] is False  # none sent
+    for dry_run in (True, False):
+        assert read(db, {"doc_id": "bob", "emails": ["right@x.com"]}, dry_run=dry_run)["matched"][0]["old_address_kept"] is True
+    assert contacts.addresses(analysis(db, "bob")) == {"wrong@x.com", "right@x.com"}
+
+
+def test_the_preview_counts_the_emails_a_read_would_delete(db):
+    seed_contact(db, "cat", firstName="Cat", email1="c1@x.com", email2="c2@x.com")
+    read(db, {"doc_id": "cat", "emails": ["c3@x.com"]})
+    copies = [emails.Message(id=f"g{n}", thread_id="t", date=NOW, sender=sender, to=["me@mine.com"], text="Hi")
+              for n, sender in enumerate(("c3@x.com", "c3@x.com", "c1@x.com"))]
+    emails.store(db, copies, mailbox="me@mine.com", finished=["cat"], through=NOW, now=NOW)
+    before = store_snapshot(db)
+
+    assert read(db, {"doc_id": "cat", "emails": ["c3@x.com"]}, dry_run=True)["emails_deleted"] == 0
+    assert read(db, {"doc_id": "cat"}, dry_run=True)["emails_deleted"] == 2
+    assert read(db, {"doc_id": "bob"}, complete=True, dry_run=True)["emails_deleted"] == 2
+    assert store_snapshot(db) == before
+    assert read(db, {"doc_id": "cat"})["emails_deleted"] == 2
+    assert len(list(db.collection("communications").stream())) == 1
+
+    read(db, {"doc_id": "cat", "emails": ["c3@x.com"]}, now=NOW + timedelta(days=1))
+    assert emails.copied_through(analysis(db, "cat")) is None  # the two are read again
+
+
+def test_a_wrong_id_releases_nobody_the_row_points_to(db):
+    read(db, {"doc_id": "bob"}, {"doc_id": "ann-lee"})
+    for clue in ({"profile_url": "https://www.linkedin.com/in/ann-lee"}, {"emails": ["ann@x.com"]}):
+        result = read(db, {"doc_id": "bob"}, {"doc_id": "ann-le", **clue}, complete=True)
+        assert ([row["reason"] for row in result["conflicts"]], result["released"]) == (["no_such_contact"], [])
 
 
 def test_the_result_holds_no_address(db):

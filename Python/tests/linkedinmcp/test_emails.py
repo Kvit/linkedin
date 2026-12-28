@@ -129,8 +129,51 @@ def test_a_person_who_holds_your_address_too_is_marked_as_copied(db):
 def test_a_new_address_asks_for_the_whole_history(db):
     seed_lead(db, "ann", email1="ann@x.com")
     store(db, [], finished=["ann"])
-    emails.set_addresses(db, "ann", "ann@x.com", "ann@home.com")
+    emails.set_addresses(db, "ann", "ann@x.com", "ann@home.com", now=NOW)
     assert copied_through(db, "ann") is None
+
+
+def test_an_address_entered_again_asks_for_the_whole_history(db):
+    """Its emails were deleted with it, so what was copied before is not here."""
+    seed_lead(db, "ann", email1="ann@x.com")
+    store(db, [mail("g1", sender="ann@x.com", to=[ME])], finished=["ann"])
+    emails.set_addresses(db, "ann", "ann@x.co", "", now=NOW + timedelta(hours=1))
+    emails.set_addresses(db, "ann", "ann@x.com", "", now=NOW + timedelta(hours=2))
+    assert stored(db) == {} and copied_through(db, "ann") is None
+
+    emails.store(db, [], mailbox=ME, finished=["ann"], through=NOW + timedelta(hours=3), now=NOW + timedelta(hours=3))
+    assert copied_through(db, "ann") == NOW + timedelta(hours=3)
+
+
+def test_an_address_added_while_a_session_reads_is_not_marked_as_copied(db):
+    seed_lead(db, "ann", email1="ann@x.com")
+    listed_at = NOW
+    emails.set_addresses(db, "ann", "ann@x.com", "ann@home.com", now=NOW + timedelta(minutes=5))
+    emails.store(db, [], mailbox=ME, finished=["ann"], through=listed_at, now=NOW + timedelta(minutes=9))
+    assert copied_through(db, "ann") is None
+
+
+def test_removing_an_address_keeps_the_time_of_the_copy(db):
+    seed_lead(db, "ann", email1="ann@x.com", email2="ann@home.com")
+    store(db, [], finished=["ann"])
+    emails.set_addresses(db, "ann", "ann@x.com", "", now=NOW + timedelta(hours=1))
+    assert copied_through(db, "ann") == NOW
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 0, ["a@x.com"]])
+def test_an_address_that_is_not_text_stops_nobody(db, bad):
+    seed_lead(db, "ann", email1="ann@x.com")
+    seed_lead(db, "bob", email1=bad)
+    found = emails.people(db, mailbox=ME)
+    assert ([row["doc_id"] for row in found["people"]], found["without_address"]) == (["ann"], ["Bob"])
+
+
+def test_an_outlook_forward_is_stored_whole(db):
+    seed_lead(db, "ann", email1="ann@x.com")
+    text = "See below.\n\nFrom: Bob\nSent: Monday\nTo: Ann\nSubject: Vendor\n\nWe approve the purchase."
+    store(db, [mail("g1", sender="ann@x.com", to=[ME], text=text, subject="FW: Vendor")])
+    [body] = stored(db).values()
+    assert (body["text"], body["trimmed"]) == (text, False)
 
 
 def test_an_email_with_nobody_in_scope_is_refused(db):
@@ -188,7 +231,7 @@ def test_correcting_an_address_removes_the_other_persons_mail(db):
     seed_lead(db, "bob", email1="bob@x.com")
     store(db, [mail("g1", sender="ann@x.com", to=[ME]), mail("g2", sender="ann@x.com", to=[ME, "bob@x.com"])])
 
-    assert emails.set_addresses(db, "ann", "ann@new.com", "") == {"email1": "ann@new.com", "email2": None}
+    assert emails.set_addresses(db, "ann", "ann@new.com", "", now=NOW) == {"email1": "ann@new.com", "email2": None}
 
     [body] = stored(db).values()
     assert (body["text"], body["contact_doc_ids"], body["from_doc_ids"]) == ("g2", ["bob"], [])
@@ -199,7 +242,7 @@ def test_an_address_added_to_a_second_contact_shows_the_mail_already_stored(db):
     store(db, [mail("g1", sender="ann@x.com", to=[ME, "zoe@x.com"])])
     seed_contact(db, "zoe", firstName="Zoe")
 
-    emails.set_addresses(db, "zoe", " Zoe@X.com ", "")
+    emails.set_addresses(db, "zoe", " Zoe@X.com ", "", now=NOW)
 
     assert stored_texts(db, "zoe") == ["g1"] and stored_texts(db, "ann") == ["g1"]
 
@@ -207,6 +250,6 @@ def test_an_address_added_to_a_second_contact_shows_the_mail_already_stored(db):
 def test_a_bad_address_changes_nothing(db):
     seed_lead(db, "ann", email1="ann@x.com")
     with pytest.raises(ValueError, match="^email2$"):
-        emails.set_addresses(db, "ann", "ann@new.com", "not an address")
+        emails.set_addresses(db, "ann", "ann@new.com", "not an address", now=NOW)
     assert contacts.addresses(db.collection("analysis").document("ann").get().to_dict()) == {"ann@x.com"}
-    assert emails.set_addresses(db, "ghost", "a@x.com", "") is None
+    assert emails.set_addresses(db, "ghost", "a@x.com", "", now=NOW) is None

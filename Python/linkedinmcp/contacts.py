@@ -171,6 +171,32 @@ def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
     return row
 
 
+def newest_talk(db) -> dict[str, tuple[datetime, datetime | None]]:
+    """For each contact with an email, a call or a meeting: when the newest
+    was, and when they last wrote an email themself. Reads the whole
+    collection, three fields of it: it holds the mail of about a hundred people."""
+    newest: dict[str, tuple[datetime, datetime | None]] = {}
+    fields = ["contact_doc_ids", "from_doc_ids", "timestamp"]
+    for snapshot in db.collection(COMMUNICATIONS_COLLECTION).select(fields).stream():
+        body = snapshot.to_dict() or {}
+        at = body.get("timestamp")
+        if at is None:
+            continue
+        for doc_id in body.get("contact_doc_ids") or []:
+            last, wrote = newest.get(doc_id, (at, None))
+            if doc_id in (body.get("from_doc_ids") or []):
+                wrote = max(at, wrote or at)
+            newest[doc_id] = (max(last, at), wrote)
+    return newest
+
+
+def _latest(key: tuple, talk: tuple | None) -> tuple:
+    """`activity_key`'s sort key, with the contact's newest email, call or meeting."""
+    if talk is None:
+        return key
+    return (True, max(key[1], talk[0]) if key[0] else talk[0])
+
+
 def _local_midnight(value, tz: str) -> datetime:
     """Local midnight of `value` -- a `date`, a `datetime` (its time
     component is dropped), or an ISO date string -- in the IANA zone `tz`.
@@ -267,6 +293,12 @@ def list_contacts(
     date string, and means local midnight of that date in `settings.tz`. A
     contact with no `last_reply_date` never matches an explicit `since`.
 
+    Emails, calls and meetings count as activity (`newest_talk`), and an email
+    from the contact as a reply for `since`: without that, someone who is only
+    emailed would be missing from the page or below it. A row with one adds
+    `last_talked_at`. `needs_touch`, `replied` and `opened_document` look at
+    LinkedIn alone.
+
     The page's `extracted` documents (for `name`/`headline`) are fetched
     with ONE `db.get_all(refs, field_paths=[...])` after filtering, sorting
     and limiting -- never one read per candidate, and never for a row that
@@ -280,6 +312,8 @@ def list_contacts(
     fields = list(_ROW_FIELDS)
     tagged = queue.tagged_sends(db, tags) if tags else None
     opened = documents.opened_by_contact(db, settings)
+    talks = newest_talk(db)
+    also: list[str] = []  # contacts the query on LinkedIn dates cannot find
 
     if tagged is not None:
         queries = []
@@ -302,12 +336,14 @@ def list_contacts(
     elif since_bound is not None:
         queries = [collection.where(filter=FieldFilter("last_reply_date", ">=", since_bound))]
         primary = "since"
+        also = [doc_id for doc_id, (_at, wrote_at) in talks.items() if wrote_at and wrote_at >= since_bound]
     else:
         queries = [
             collection.order_by(field, direction="DESCENDING").limit(clamped_limit)
             for field in ("last_reply_date", "last_sent_date")
         ]
         primary = None
+        also = sorted(talks, key=lambda doc_id: talks[doc_id][0], reverse=True)[:clamped_limit]
 
     if primary in ("tags", "opened"):
         rows = []
@@ -318,6 +354,10 @@ def list_contacts(
             rows = [(doc_id, data) for doc_id, data in rows if _replied_after(data, tagged[doc_id]) == replied]
     else:
         found = {snapshot.id: snapshot.to_dict() or {} for query in queries for snapshot in query.select(fields).stream()}
+        missing = [collection.document(doc_id) for doc_id in also if doc_id not in found]
+        for snapshot in db.get_all(missing, field_paths=fields) if missing else ():
+            if snapshot.exists:
+                found[snapshot.id] = snapshot.to_dict() or {}
         rows = list(found.items())
 
     if starred and primary != "starred":
@@ -330,7 +370,7 @@ def list_contacts(
         rows = [
             (doc_id, data)
             for doc_id, data in rows
-            if data.get("last_reply_date") is not None and data["last_reply_date"] >= since_bound
+            if any(at and at >= since_bound for at in (data.get("last_reply_date"), talks.get(doc_id, (None, None))[1]))
         ]
     if needs_touch:
         import functions
@@ -355,7 +395,7 @@ def list_contacts(
         ]
         rows.sort(key=lambda pair: opened[pair[0]]["at"], reverse=True)
     else:
-        rows.sort(key=lambda pair: activity_key(pair[1]), reverse=True)
+        rows.sort(key=lambda pair: _latest(activity_key(pair[1]), talks.get(pair[0])), reverse=True)
     page = rows[:clamped_limit]
 
     extracted_by_id: dict[str, dict] = {}
@@ -367,6 +407,8 @@ def list_contacts(
 
     result = [_row(doc_id, data, extracted_by_id.get(doc_id, {}), settings.tz) for doc_id, data in page]
     for row in result:
+        if row["doc_id"] in talks:
+            row["last_talked_at"] = _iso_local(talks[row["doc_id"]][0], settings.tz)
         if row["doc_id"] in opened:
             row["last_document_open_at"] = _iso_local(opened[row["doc_id"]]["at"], settings.tz)
             row["last_opened_document"] = opened[row["doc_id"]]["document"]
@@ -714,7 +756,9 @@ def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
 
 def clean_address(value: str | None) -> str | None:
     """One email address, trimmed and in lower case, or `None` when `value` is not one."""
-    address = (value or "").strip().lower().removeprefix("mailto:").strip()
+    if not isinstance(value, str):  # a notebook can store a missing one as NaN
+        return None
+    address = value.strip().lower().removeprefix("mailto:").strip()
     return address if re.fullmatch(r"[^\s,;<>@\"]+@[^\s,;<>@\"]+", address) else None
 
 

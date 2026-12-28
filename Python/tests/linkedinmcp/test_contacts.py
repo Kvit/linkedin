@@ -899,6 +899,28 @@ def test_needs_touch_stays_the_linkedin_rule():
     assert [row["doc_id"] for row in contacts.list_contacts(db, SETTINGS, NOW, stage="prospect")] == [DEB]
 
 
+def test_no_list_leaves_out_or_buries_a_contact_by_email():
+    """The limit is a page of the most recently active, on every channel."""
+    db = FakeFirestore()
+    for n in range(3):
+        seed_analysis(db, f"li-{n}", pipeline_stage="lead", last_reply_date=NOW - timedelta(days=n + 5), last_sent_date=NOW - timedelta(days=9))
+    seed_analysis(db, DEB, pipeline_stage="lead", industry="Pathology")
+    seed_analysis(db, "quiet", pipeline_stage="lead")
+    seed_mail(db, "mail.1", [DEB, "gone"], sender=[DEB], at=NOW - timedelta(days=2))
+    seed_mail(db, "mail.2", ["quiet"], is_sender=1, at=NOW - timedelta(days=1))
+
+    def listed(**filters):
+        return [row["doc_id"] for row in contacts.list_contacts(db, SETTINGS, NOW, **filters)]
+
+    assert listed() == ["quiet", DEB, "li-0", "li-1", "li-2"]
+    assert listed(limit=2) == listed(limit=2, stage="lead") == ["quiet", DEB]
+    since = (NOW - timedelta(days=6)).date()
+    assert listed(since=since) == listed(since=since, stage="lead") == [DEB, "li-0", "li-1"]  # who wrote
+    [row] = contacts.list_contacts(db, SETTINGS, NOW, industry="Pathology")
+    assert row["last_talked_at"] == "2026-09-08T17:30:00+05:30"
+    assert "last_talked_at" not in contacts.list_contacts(db, SETTINGS, NOW)[2]
+
+
 def test_a_stage_set_by_hand_is_keyed_on_the_newest_word_of_any_channel():
     db = FakeFirestore()
     seed_analysis(db, "a")

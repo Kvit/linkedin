@@ -462,6 +462,7 @@ button.success:disabled { color: var(--muted); border-color: var(--rule-strong);
 .message .channel { margin-left: 0.5rem; color: var(--muted); font-weight: 400; }
 .message p.subject { font-family: var(--sans); font-size: 0.9375rem; font-weight: 600; }
 .message .entry-action { display: inline-block; margin-top: 0.35rem; font-size: 0.8125rem; }
+.message .entry-hint { margin-left: 0.5rem; font-size: 0.8125rem; color: var(--muted); }
 .messages [hidden] { display: none; }
 
 /* The channel buttons above the conversation, and the form that logs a call. */

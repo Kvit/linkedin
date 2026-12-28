@@ -306,9 +306,10 @@ def save_details(request: Request, doc_id: str, form: Posted):
 
 
 @router.post("/contacts/{doc_id}/done")
-def finish_step(request: Request, doc_id: str):
-    """Clear the next step and its date; the notes stay."""
-    return _save_details(request, doc_id, {"next_step": "", "follow_up_on": ""}, "done")
+def finish_step(request: Request, doc_id: str, form: Posted):
+    """Clear the next step and its date, and save the notes as they are typed."""
+    notes = {"notes": form["notes"]} if "notes" in form else {}
+    return _save_details(request, doc_id, {"next_step": "", "follow_up_on": "", **notes}, "done")
 
 
 @router.post("/contacts/{doc_id}/identity")
@@ -318,7 +319,7 @@ def save_identity(request: Request, doc_id: str, form: Posted):
     _, stored = _existing(db, doc_id)
     first, second = (form.get(field, stored.get(field) or "") for field in reads.EMAIL_FIELDS)
     try:
-        emails.set_addresses(db, doc_id, first, second)
+        emails.set_addresses(db, doc_id, first, second, now=clock.utcnow())
     except ValueError:
         return _back(doc_id, note="bad_address")
     _patch_talk(request, db, doc_id)

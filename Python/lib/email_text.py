@@ -13,10 +13,15 @@ NO_TEXT = "(no readable text)"
 #: may break over some lines. A second line that starts with "On" starts over.
 _ON_WROTE = re.compile(r"^On\b(?:(?!\n[ \t]*\n|\nOn\b)[\s\S]){0,300}?\bwrote:[ \t]*$", re.M)
 
-#: Outlook's block: a "From:" line, then at least one more header line.
-_OUTLOOK = re.compile(r"^\*{0,2}From:.*\n(?:\*{0,2}(?:Sent|Date|To|Cc|Subject):)", re.M)
+#: What tells such a line from a sentence: a year, a time or an address.
+_FROM_A_PROGRAM = re.compile(r"\d{4}|\d:\d\d|[<@]")
+
+#: Outlook's block: a "From:" line, then header lines, one of them the date it
+#: was sent. "From: 01/02/2026", "To: 01/31/2026" are dates of service.
+_OUTLOOK = re.compile(r"^\*{0,2}From:.*\n(?:\*{0,2}(?:To|Cc|Bcc|Reply-To|Subject):.*\n)*\*{0,2}(?:Sent|Date):", re.M)
 _ORIGINAL = re.compile(r"^-{2,}[ \t]*Original Message[ \t]*-{2,}", re.M | re.I)
 _FORWARDED = re.compile(r"^-{2,}[ \t]*Forwarded message[ \t]*-{2,}", re.M | re.I)
+_FORWARD_SUBJECT = re.compile(r"\s*(?:fw|fwd)\s*:", re.I)
 
 #: The line Outlook draws above its block.
 _RULE = re.compile(r"\n[_-]{5,}\s*$")
@@ -33,25 +38,29 @@ def _without_reply(text: str) -> str:
         after = text[header.end():].split("\n")
         if any(line.startswith(">") for line in after):
             return text[:header.start()] + "\n".join(line for line in after if not line.startswith(">"))
-        if re.search(r"[\d<@]", header[0]):
+        if _FROM_A_PROGRAM.search(header[0]):
             return text[:header.start()]
     return text
 
 
-def cut_quoted(text: str | None) -> tuple[str, bool]:
+def cut_quoted(text: str | None, subject: str = "") -> tuple[str, bool]:
     """The text without the earlier messages, and whether something was cut.
-    A forwarded message stays whole, and so does a text that is all quote."""
+    A forwarded message stays whole, known by its `subject` or by the line
+    above it, and so does a text that is all quote."""
     whole = (text or "").replace("\r\n", "\n").strip()
     if not whole:
         return NO_TEXT, False
-    if _FORWARDED.search(whole):
+    if _FORWARD_SUBJECT.match(subject):
         return whole, False
-    kept = _without_reply(whole)
+    # A forwarded message inside an earlier message goes with it.
+    forwarded = _FORWARDED.search(whole)
+    new = whole[:forwarded.start()].strip() if forwarded else whole
+    kept = _without_reply(new)
     for mark in (_OUTLOOK, _ORIGINAL):
         if found := mark.search(kept):
             kept = _RULE.sub("", kept[:found.start()].rstrip())
     kept = kept.strip()
-    return (kept, True) if kept and kept != whole else (whole, False)
+    return (kept, True) if kept and kept != new else (whole, False)
 
 
 def unwrap(text: str) -> str:

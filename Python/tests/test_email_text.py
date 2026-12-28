@@ -8,6 +8,8 @@ from lib.email_text import NO_TEXT, cut_quoted, unwrap
 
 OUTLOOK = "Yes.\n\nFrom: Vitali <v@x.com>\nSent: Monday\nTo: Ann\nSubject: Hi\n\nCan we talk?"
 FORWARDED = "See below.\n---------- Forwarded message ---------\nFrom: Bob\nDate: Monday\nSubject: Hi\n\nHello"
+SERVICE_DATES = "Dates of service\nFrom: 01/02/2026\nTo: 01/31/2026\nWe want a demo on Monday."
+PAYER_WROTE = "Hi,\nOn 12/3 the payer wrote:\nclaim denied, no auth.\nCan you fix this?"
 SENTENCES = "From: my side it is fine.\nOn Monday we wrote: nothing."
 
 
@@ -27,9 +29,19 @@ SENTENCES = "From: my side it is fine.\nOn Monday we wrote: nothing."
     pytest.param(SENTENCES, SENTENCES, False, id="the words in a sentence"),
     pytest.param("On Monday we wrote:\nnothing at all", "On Monday we wrote:\nnothing at all", False, id="a sentence that ends in wrote"),
     pytest.param("Yes.\r\n\r\nFrom: V\r\nSent: Monday\r\n\r\nHi", "Yes.", True, id="windows line ends"),
+    pytest.param("Yes.\n\nFrom: V\nSubject: Hi\nDate: Monday\nTo: Ann\n\nHi", "Yes.", True, id="date after the subject"),
+    pytest.param(SERVICE_DATES, SERVICE_DATES, False, id="dates of service"),
+    pytest.param(PAYER_WROTE, PAYER_WROTE, False, id="what a payer wrote on a day"),
+    pytest.param("Not interested.\n\nFrom: V\nSent: Monday\nTo: Ann\n\nA demo?\n\n" + FORWARDED, "Not interested.", True, id="forwarded message inside the quote"),
 ])
 def test_the_earlier_messages_are_cut(text, kept, cut):
     assert cut_quoted(text) == (kept, cut)
+
+
+@pytest.mark.parametrize(("subject", "cut"), [("FW: Vendor", False), (" fwd: Vendor", False), ("RE: FW: Vendor", True), ("Vendor", True)])
+def test_a_forwarded_email_is_kept_whole(subject, cut):
+    """Outlook forwards under the block it puts over a reply; the subject tells them apart."""
+    assert cut_quoted(OUTLOOK, subject) == (("Yes.", True) if cut else (OUTLOOK, False))
 
 
 @pytest.mark.parametrize("text", [None, "", "  \n "])

@@ -106,6 +106,12 @@ def test_an_email_links_to_gmail_only(client, db, url, linked):
     assert (">Open in Gmail</a>" in page) is linked and "evil.example" not in page and "javascript:" not in page
 
 
+@pytest.mark.parametrize("trimmed", [True, False])
+def test_an_email_that_was_shortened_says_so(client, db, trimmed):
+    _mail(db, "mail.1", trimmed=trimmed, url="https://mail.google.com/mail/#all/1")
+    assert ("quoted part left out" in client.get("/contacts/ann").text) is trimmed
+
+
 def test_the_page_says_how_far_email_was_copied(client, db):
     assert "No email copied yet" in client.get("/contacts/ann").text
     copied = {"through": datetime(2026, 12, 28, 15, 0, tzinfo=UTC), "addresses": ["ann@example.com"], "mailbox": "me@mine.com"}
@@ -143,6 +149,9 @@ def test_details_are_saved_and_done_clears_the_step_and_the_date(client, db):
     stored = _stored(db)
     assert (stored["next_step"], stored["follow_up_on"], stored["notes"]) == (None, None, "Knows Bob")
     assert "/done" not in page  # nothing left to finish
+    _write(client, "details", next_step="Call", follow_up_on="", notes="Knows Bob")
+    _write(client, "done", next_step="Call", follow_up_on="", notes="Moved to Ohio")  # typed, then Done
+    assert (_stored(db)["next_step"], _stored(db)["notes"]) == (None, "Moved to Ohio")
     _write(client, "details", next_step="", follow_up_on="", notes="")
     assert _stored(db)["notes"] is None
     page = _write(client, "details", next_step="Call", follow_up_on="soon", notes="x")

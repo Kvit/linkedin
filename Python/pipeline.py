@@ -147,6 +147,7 @@ def _communication_entry(document, body: dict, contact: str) -> dict | None:
         "id": document.id, "timestamp": body["timestamp"], "channel": channel, "side": side,
         "who": " ".join((body.get("from_name") or "").split()) or None if side == "other" else None,
         "subject": body.get("subject") or None, "url": body.get("url") or None, "text": text,
+        "trimmed": body.get("trimmed") is True,
     }
 
 
@@ -455,7 +456,7 @@ PAGE_SIZE = 250
 
 #: `select()` leaves absent fields out of `to_dict()`, so every read is `.get()`.
 COMMUNICATION_FIELDS = [
-    "channel", "contact_doc_ids", "from_doc_ids", "from_name", "is_sender", "timestamp", "subject", "text", "url",
+    "channel", "contact_doc_ids", "from_doc_ids", "from_name", "is_sender", "timestamp", "subject", "text", "url", "trimmed",
 ]
 MESSAGE_FIELDS = ["chat_id", "contact_doc_id", "is_sender", "timestamp", "text", "is_event", "deleted"]
 ANALYSIS_FIELDS = [
