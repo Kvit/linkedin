@@ -34,7 +34,7 @@ is still running.
 
 - [Where things stand](#where-things-stand)
 - [A normal day](#a-normal-day)
-- [The 37 tools, and when to reach for each](#the-37-tools-and-when-to-reach-for-each)
+- [The 43 tools, and when to reach for each](#the-43-tools-and-when-to-reach-for-each)
 - [Connecting to it](#connecting-to-it)
 - [When something stops](#when-something-stops)
 - [Settings you might change](#settings-you-might-change)
@@ -49,7 +49,7 @@ is still running.
 ## Where things stand
 
 **Everything is built, and a session drives it.** The send path, the load of
-new connections and MCP v2 (37 tools, the six process steps running as jobs)
+new connections and MCP v2 (43 tools, the six process steps running as jobs)
 all exist, are tested and have been verified against the live service. The
 design notes behind them are
 `docs/superpowers/specs/2026-09-09-outreach-agent-design.md` (the service),
@@ -276,7 +276,7 @@ four. Spec: `docs/superpowers/specs/2026-09-19-agent-workflows-design.md`.
 | `comment_on_posts(days=7, limit=10, live=false)` | the summary's `needs_comment` rows, then a comment draft per post (posted at once with `live=true`); drafts are posted when you say send |
 | `suggest_messages(days=14, not_messaged_days=30, limit=10)` | the summary's `not_messaged_days` rows, each contact's activity, then `update_suggested_message` drafts for the Suggested screen |
 
-## The 37 tools, and when to reach for each
+## The 43 tools, and when to reach for each
 
 Every signature below is the real one, defaults included. Three things hold for
 all of them:
@@ -285,9 +285,11 @@ all of them:
   answers `{"ok": false, "reason": ..., "detail": ...}` (the queueing tools use
   `{"queued": false, ...}`), and writes nothing.
 - **No tool returns an email address, a phone number or a full profile
-  summary** beyond what `get_contact` deliberately truncates. The one exception
-  is `create_document_links`, which returns the email address of each contact
-  it makes a link for, so a draft can be written to them.
+  summary** beyond what `get_contact` deliberately truncates. The two exceptions
+  are `create_document_links`, which returns the email address of each contact
+  it makes a link for, so a draft can be written to them, and `email_people`,
+  which returns the addresses whose mail a session may read. The text of an
+  email in `get_conversation` is returned as it is, its signature included.
 - **Who may call what is the client's business, not the key's.** The same key
   unlocks everything. Tools marked **(you only)** are the ones meant for a
   session a person drives; withhold them in the client if you ever point an
@@ -347,9 +349,13 @@ rows (at most 100). A failed chat read answers `linkedin_error` and changes
 nothing.
 
 **`get_conversation(doc_id)`**
-The whole message history with one contact as a single dated transcript, oldest
-first, cut to its last 20,000 characters. Read it before drafting a reply: it is
-what tells you what they actually asked. Message dates here are UTC; every other
+The whole history with one contact as a single dated transcript, oldest first,
+cut to its last 20,000 characters: LinkedIn messages, and the emails, calls and
+meetings stored for them. With another channel than LinkedIn each line names its
+channel: `Me (email):`, `Them (LinkedIn):`, `Other (email, <name>):` for another
+person in an email, `Note (call):` for your own note. `channels` counts the
+entries of each. Read it before drafting a reply: it is what tells you what they
+actually asked. Message dates here are UTC; every other
 date this service reports is in `OUTREACH_TZ`.
 
 **`contact_report(categories="All", handling="All", pipeline_stage="All", offset=0, limit=500)`**
@@ -489,6 +495,58 @@ The links with at least one open, newest open first, with the contact's name,
 the label, the open counts and dates. `since` is an ISO date or date-time. No
 email address.
 
+### Email, the tracker, and people who are not on LinkedIn
+
+**The rules for Gmail** (yours, 2026-12-28): only you send email, unless you ask
+for one; only a Claude session drafts; no other app touches Gmail. So this
+service has no Gmail access and asks for none. A Claude session reads the mail
+with its own Gmail connector and hands the copies over.
+
+Emails, calls and meetings are in the Firestore collection `communications`
+(LinkedIn messages stay in `messages`):
+
+| Field | Holds |
+|---|---|
+| `channel` | `email`, `call` or `meeting` |
+| `contact_doc_ids` | the contacts it belongs to; for an email, everyone whose address is in it |
+| `from_doc_ids`, `from_name`, `from_address` | who wrote the email |
+| `is_sender` | 1 when you wrote the email, 0 when not, null for a call or a meeting |
+| `timestamp`, `subject`, `text` | `text` without the quoted part of an email (`trimmed` says that something was cut) |
+| `addresses`, `mailbox`, `url`, `chat_id`, `copied_at` | an email's participants, the mailbox it was read in, its Gmail link and thread, and when it was copied |
+| `created_by`, `created_at` | who logged the call or the meeting |
+
+**`email_people(mailbox)`**
+Whose mail to read: contacts at stage `lead`, with a follow-up date, or in the
+tracker, each with `addresses` and `copied_through`. Your own address is never in
+it. `without_address` and `own_address` name the contacts to correct.
+
+**`store_emails(messages, mailbox, finished, through)`**
+Stores the copies. An email in which none of those people takes part is refused.
+An email copied before is written over. `finished` marks whose mail was read to
+the end, up to `through`. `open_queue` lists those who wrote while a LinkedIn
+message to them is still queued: it stays queued until you decide.
+
+To copy new email, ask a Claude session: "copy the new emails of the people in
+`email_people`". It counts the threads first and says how many there are.
+
+**`read_tracker(entries, sheet_url, complete=False, dry_run=True)`** **(you only)**
+Copies the tracker Sheet onto the people in it: status, next step, date and
+addresses. A Claude session reads the Sheet and sends one entry per person; the
+Sheet is never changed. A person is found by `doc_id`, then by profile link, then
+by address. Run the preview, check `matched`, `unmatched` and `conflicts`, then
+run it with `dry_run=false`. `complete=true` says that the entries are the whole
+Sheet: people no longer in it lose the copy. While someone is in the tracker,
+their next step and date are edited there.
+
+**`add_person(name, email, stage, ...)`** **(you only)**
+A contact who is not on LinkedIn. The id starts with `email.`; such a contact
+cannot get a LinkedIn message (`not_on_linkedin`) and is left out of
+`list_contacts(needs_touch=True)`. An address that a contact has already is
+refused with their `doc_ids`.
+
+**`log_communication(doc_id, channel, date, note)`** **(you only)**
+A call or a meeting, with your note. The contact page can remove it.
+
 ### Queueing a message, and the inbox
 
 These are what an agent run is allowed to do. None of them sends anything:
@@ -562,8 +620,9 @@ every unclassified profile. A contact already classified is never re-classified,
 and a summary too short to judge is skipped.
 
 **`classify_stages(doc_ids=None, limit=50, force=False, dry_run=True)`** -- `pipeline-classify.py`
-Works out the sales-pipeline stage of every contact whose newest reply is not
-classified yet, newest conversations first, at most `limit` (1 to 50). `doc_ids`
+Works out the sales-pipeline stage of every contact whose newest reply, on
+LinkedIn or by email, is not classified yet. An email from before the stage was
+set asks for nothing. Takes the newest conversations first, at most `limit` (1 to 50). `doc_ids`
 narrows it to named contacts, and `force` re-classifies them whatever is stored.
 A contact who becomes a `lead` raises an alert for you.
 
@@ -608,13 +667,15 @@ that contact again. It queues nothing itself. This is deliberately not something
 an agent can do: a stranger's message must never be able to talk an unattended
 agent into re-enabling outreach to someone you excluded.
 
-**`update_contact(doc_id, handling, industry, function, seniority, pipeline_stage)`**
+**`update_contact(doc_id, handling, industry, function, seniority, pipeline_stage, next_step, follow_up_on, notes, company)`**
 Sets any of those fields, as the contacts webapp's dropdowns do and through the
 same code (`contacts.update_fields`); pass only the ones to change. `handling`
 takes `none`, `exclude` or `manual`, and a hold cancels the contact's open
 queue items. The other fields take the classifiers' vocabulary (any case) and
 join `hand_set`, so the classifiers keep them; a stage holds until the contact
-writes again. Human-side for the same reason as `clear_handling`: it can lift a
+writes again. `next_step`, `notes` and `company` are free text, `follow_up_on` a
+date; `""` clears one. The step and the date of a person in the tracker are
+refused (`in_tracker`). Human-side for the same reason as `clear_handling`: it can lift a
 hold.
 
 **`pause(until, kind='sends', reason='paused by user')`**
@@ -686,7 +747,7 @@ Every client needs the same two values:
 | **Key** | `OUTREACH_API_KEY` in `Python/.env`. |
 
 The key goes in one of exactly two headers: `x-api-key: <key>`, or
-`Authorization: Bearer <key>`. `tools/list` returns exactly 37 tools, `prompts/list` the four
+`Authorization: Bearer <key>`. `tools/list` returns exactly 43 tools, `prompts/list` the four
 workflows. **A
 connector keeps the tool list it read when it connected** -- after a deploy that
 adds or renames tools, reconnect it.
@@ -1028,7 +1089,9 @@ linkedinmcp/
   queue.py          outreach_queue: the outbound message lifecycle
   decisions.py      decisions: the async question/alert inbox
   guards.py         validate_text() and check_send() -- pure, no I/O
-  contacts.py       read helpers behind the read-only MCP tools
+  contacts.py       contacts: the reads behind the tools, the fields a person sets, addresses, logged calls
+  emails.py         the emails a Claude session copied: who is in scope, whose email it is, storing
+  tracker.py        the tracker Sheet read onto the people in it
   documents.py      tracked links to the bucket's files: listing, links, which requests count
   link_page.html    the 404 page a recipient sees (link_logo.jpg is embedded in it)
   fetch_queue.py    fetch_queue: the daily-connections-to-fetch queue
@@ -1037,7 +1100,7 @@ linkedinmcp/
   jobs.py           sync(), daily(), tick(), plan_intros(), handle_unipile_webhook()
   steps.py          the six process steps the MCP tools start as jobs
   monitor.py        the job monitor: start, run, follow; Cloud Tasks executor
-  mcp_server.py     the FastMCP server and its 37 tools
+  mcp_server.py     the FastMCP server and its 43 tools
   workflows.py      the four workflow prompts, workflow:// resources and server instructions
   run_jobs.py       the CLI, and the run() the HTTP endpoint shares with it
   Dockerfile        the container image
@@ -1370,30 +1433,32 @@ uv run pytest tests/linkedinmcp
 
 | File | Tests | Covers |
 |---|---|---|
-| `test_settings.py` | 28 | Defaults, validation, key redaction, the length floor, the timezone check, the intro-gap bounds, and the three-step forced-pacing order. |
+| `test_settings.py` | 29 | Defaults, validation, key redaction, the length floor, the timezone check, the intro-gap bounds, and the three-step forced-pacing order. |
 | `test_http_auth.py` | 11 | Both header forms, rejection paths, non-ASCII headers, the lifespan passthrough, and the empty-key guard. |
-| `test_app.py` | 37 | Every row of the endpoint table, `/mcp` served without a redirect and still behind the key, `/jobs/*` and `/webhooks/unipile` auth and routing, and that no route ends in `z`. |
-| `test_clients.py` | 3 | Each client factory returns a fresh instance per call. |
+| `test_app.py` | 44 | Every row of the endpoint table, `/mcp` served without a redirect and still behind the key, `/jobs/*` and `/webhooks/unipile` auth and routing, and that no route ends in `z`. |
+| `test_clients.py` | 4 | Each client factory returns a fresh instance per call. |
 | `test_clock.py` | 3 | UTC "now", local-date conversion, and naive-input rejection. |
-| `test_mcp_server.py` | 185 | All 37 tools, the prompts and the instructions: happy paths, refusal shapes and reason codes, the chat the queueing tools choose and a message without `due_at` being due now, a process step's job followed by `get_job`, campaign tags stored and found again, and that nothing ever returns an email or phone field. |
-| `test_monitor.py` | 8 | A job runs once and reports its result, a live step refuses a second start until its job goes quiet, a running job hands its lock to its successor, a failed job frees its lock and raises the alert, a job taken for lost stops at its next report and keeps that record. |
-| `test_steps.py` | 16 | Each process step: a dry run spends nothing, settings narrow the run, the day's intro cap holds, `get_contacts` fetches only the connections it listed and closes queue entries already stored, `send_intro` says when writes are blocked; `send_messages` sends what is due a wait apart, stops at its limit, on a pause and on an unknown send, and starts the next job near its time limit. |
+| `test_mcp_server.py` | 200 | All 43 tools, the prompts and the instructions: happy paths, refusal shapes and reason codes, the chat the queueing tools choose and a message without `due_at` being due now, a process step's job followed by `get_job`, campaign tags stored and found again, and that nothing ever returns an email or phone field. |
+| `test_monitor.py` | 9 | A job runs once and reports its result, a live step refuses a second start until its job goes quiet, a running job hands its lock to its successor, a failed job frees its lock and raises the alert, a job taken for lost stops at its next report and keeps that record. |
+| `test_steps.py` | 21 | Each process step: a dry run spends nothing, settings narrow the run, the day's intro cap holds, `get_contacts` fetches only the connections it listed and closes queue entries already stored, `send_intro` says when writes are blocked; `send_messages` sends what is due a wait apart, stops at its limit, on a pause and on an unknown send, and starts the next job near its time limit. |
 | `test_state.py` | 37 | Every `RuntimeState` method, including lease and throttle-back-off contention, and the lease length. |
 | `test_ledger.py` | 17 | Entry validation per kind, `record`, `count_since`. |
-| `test_queue.py` | 72 | Every legal transition, the create-only ids, the atomic settle, campaign tags. |
+| `test_queue.py` | 79 | Every legal transition, the create-only ids, the atomic settle, campaign tags. |
 | `test_decisions.py` | 24 | Questions, create-only alerts, answering and marking applied. |
-| `test_guards.py` | 58 | All 22 reason codes, checking order, purity, DST handling, and the Unicode link-detection hardening. |
-| `test_contacts.py` | 53 | `list_contacts` filters (the default page counting a send as activity), `needs_touch`, `get_contact`, `get_conversation`, `contact_report` filters, `none`, paging, the connection date (fetch queue, then LinkedIn Helper) and name joins, counts and refusals, and that no PII leaks. |
+| `test_guards.py` | 62 | All 22 reason codes, checking order, purity, DST handling, and the Unicode link-detection hardening. |
+| `test_contacts.py` | 92 | `list_contacts` filters (the default page counting a send as activity), `needs_touch`, `get_contact`, `get_conversation`, `contact_report` filters, `none`, paging, the connection date (fetch queue, then LinkedIn Helper) and name joins, counts and refusals, and that no PII leaks. |
+| `test_emails.py` | 18 | `email_people`, `store_emails`: who is in scope, whose email it is, the quoted part cut off, an address correction, and the copies nobody owns deleted. |
+| `test_tracker.py` | 21 | `read_tracker`: matching by id, link and address, each conflict reason, the preview that writes nothing, a whole Sheet releasing people. |
 | `test_fetch_queue.py` | 44 | Create-only enqueue, the slug rules, fetch ordering, and the three outcome recorders. |
-| `test_fetching.py` | 104 | The full fetch/store/classify outcome table, budget reconciliation, charging rules, and no fetch while writes are blocked. |
+| `test_fetching.py` | 105 | The full fetch/store/classify outcome table, budget reconciliation, charging rules, and no fetch while writes are blocked. |
 | `test_jobs.py` | 48 | Shared job helpers: run records, the failure alert, the webhook, the default classifier. |
-| `test_jobs_sync.py` | 23 | The forward pass, the stale-claim sweep, reply cancellation (a reply stored exactly on the watermark included), unknown resolution, lead alerts, tags on a sent message. |
+| `test_jobs_sync.py` | 24 | The forward pass, the stale-claim sweep, reply cancellation (a reply stored exactly on the watermark included), unknown resolution, lead alerts, tags on a sent message. |
 | `test_jobs_daily.py` | 29 | Intro candidate selection, the daily cap, intro spacing (the configured gap bounds), new-connection enumeration. |
-| `test_jobs_tick.py` | 102 | The full send-outcome mapping, the chat check, budget/pause/lease interplay, the fetch fall-through. |
+| `test_jobs_tick.py` | 109 | The full send-outcome mapping, the chat check, budget/pause/lease interplay, the fetch fall-through. |
 | `test_run_jobs.py` | 17 | The CLI and the `run()` it shares with `POST /jobs/{job}`. |
 | `test_fake_firestore.py` | 60 | The in-memory Firestore itself: real transactions, simulated contention, ordering rules, document-id queries, and `array_contains`. |
 
-**964 tests** in this package; **1213 passed, 15 deselected** for the whole repo
+**1136 tests** in this package; **1614 passed, 15 deselected** for the whole repo
 (`uv run --no-sync pytest -q`). No test touches Firestore, Unipile, Gemini or the
 network, and none reads your `.env`.
 

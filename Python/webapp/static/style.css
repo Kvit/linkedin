@@ -259,6 +259,8 @@ details.multi input[type="checkbox"] { accent-color: var(--hematoxylin); margin:
   border: 1px solid var(--rule);
   border-radius: 6px;
 }
+/* A two-line heading over a column of dates, so it adds no width. */
+.list thead th.dates { white-space: normal; }
 .list thead th { position: sticky; top: 0; z-index: 1; background: var(--slide); }
 td.wrap { white-space: normal; min-width: 24rem; max-width: 40rem; }
 /* A short table: as tall as its rows. */
@@ -327,6 +329,7 @@ td.wrap { white-space: normal; min-width: 24rem; max-width: 40rem; }
 .side-form label > *, .log-form label > * { font-weight: 400; width: 100%; }
 .side-form textarea, .log-form textarea {
   font: inherit;
+  font-weight: 400;
   color: inherit;
   background: var(--slide);
   border: 1px solid var(--rule-strong);

@@ -51,7 +51,7 @@
     {{ th("name", "Name") }}<th></th>{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
     {{ th("seniority", "Seniority") }}{{ th("pipeline_stage", "Stage") }}{{ th("handling", "Handling") }}
     {{ th("sent_total", "Sent", "num") }}{{ th("replied_total", "Replied", "num") }}{{ th("connected_at", "Connected") }}
-    {{ th("last_sent_date", "LinkedIn last sent") }}{{ th("last_reply_date", "LinkedIn last reply") }}{{ th("headline", "Headline") }}
+    {{ th("last_sent_date", "LinkedIn last sent", "dates") }}{{ th("last_reply_date", "LinkedIn last reply", "dates") }}{{ th("headline", "Headline") }}
   </tr></thead>
   <tbody>
   {% for row in rows %}

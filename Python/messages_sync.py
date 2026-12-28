@@ -648,13 +648,12 @@ STATS_FIELDS = (
 def refresh_contact_stats(db, messages_ref, analysis_ref, *, dry_run) -> dict:
     """Recompute every contact's reply and send tallies into `analysis`.
 
-    Computed whole on every run rather than incremented, and that is what keeps
-    the fields alive rather than merely cheap. `analysis.ipynb`,
-    `new-contacts.ipynb` and `intro.ipynb` each replace the document wholesale,
-    so a field they do not know about is deleted the moment a contact is
-    re-classified -- `created_at` survives on 2 of 28,318 documents for exactly
-    that reason. A recompute restores these five on the next sync whether or not
-    a message arrived; an increment never could.
+    Computed whole on every run rather than incremented, so a field that a
+    notebook dropped comes back on the next sync whether or not a message
+    arrived. The notebooks merge into the document now; when they replaced it
+    whole, `created_at` survived on 2 of 28,318 documents. LinkedIn messages
+    only: emails, calls and meetings are in `communications` and count in none
+    of these five.
 
     Merged, never set. `analysis` is the only store holding `firstName`,
     `lastName` and `email1` for 14,158 contacts -- `extracted` carries none of

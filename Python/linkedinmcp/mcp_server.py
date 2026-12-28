@@ -1,6 +1,6 @@
 """The MCP server the Claude agent connects to.
 
-Thirty-seven tools, following the user's outreach process (MCP v2 design,
+Forty-three tools, following the user's outreach process (MCP v2 design,
 `docs/superpowers/specs/2026-09-11-mcp-process-tools-design.md`, and
 `2026-09-14-send-messages-design.md`):
 
@@ -11,18 +11,20 @@ Thirty-seven tools, following the user's outreach process (MCP v2 design,
   (`send-intros.ipynb`) and `send_messages` (Phase E's sending). Each
   starts a job (`monitor.py`) and returns its id at once; `get_job` follows
   it. The agent decides when to run them: nothing runs on a schedule;
-- `get_status` and twelve read-only tools over contacts, their conversations,
+- `get_status` and thirteen read-only tools over contacts, their conversations,
   their LinkedIn activity (`lib.get_activity`), the outbound queue, the
-  decision inbox, job runs, jobs (`get_job`) and documents;
-- ten agent-side write tools -- `send_follow_up`, `send_reply`,
+  decision inbox, job runs, jobs (`get_job`), documents, and the people whose
+  mail may be copied (`email_people`);
+- eleven agent-side write tools -- `send_follow_up`, `send_reply`,
   `cancel_queued`, `set_handling`, `ask_user`, `mark_decision_applied`,
   `update_suggested_message`, `comment_on_post`, `create_document_links`,
-  `get_starred_conversations` -- safe for an agent to call, since every send
+  `get_starred_conversations`, `store_emails` -- safe for an agent to call, since every send
   stays behind the guards (a live comment posts at once, under its own daily
   cap; `get_starred_conversations` only reads LinkedIn and marks contacts);
-- eight human-side tools -- `answer_decision`, `approve_queued`,
+- twelve human-side tools -- `answer_decision`, `approve_queued`,
   `reject_queued`, `pause`, `resume`, `clear_writes_block`,
-  `set_require_approval`, `clear_handling` -- meant for a session a person
+  `set_require_approval`, `clear_handling`, `update_contact`, `read_tracker`,
+  `add_person`, `log_communication` -- meant for a session a person
   drives; a client that exposes this server to an unattended agent should
   withhold them.
 
@@ -45,8 +47,10 @@ result (`{"ok": false, "reason": ...}`, or the queueing tools' own
 check runs before the first write, and the transitions (`queue.approve`,
 `queue.cancel`, `decisions.answer`, ...) are transactions that re-read the
 status and refuse without writing. And `analysis` is only ever merged into
-when the document already exists, never created (ruling P2-13): it holds the
-only copy of thousands of contacts' names and emails. An id no Firestore
+when the document already exists (ruling P2-13): it holds the only copy of
+thousands of contacts' names and emails. `add_person` alone creates one, for a
+person who is not on LinkedIn. The service never connects to Gmail
+(`emails.py`): a Claude session reads the mail and hands it to `store_emails`. An id no Firestore
 document can have (empty, containing `/`, `.`, `..`, `__x__`, longer than
 1,500 bytes of UTF-8, or not encodable as UTF-8 at all) is refused as not
 found before any Firestore call -- Firestore raises on those rather than

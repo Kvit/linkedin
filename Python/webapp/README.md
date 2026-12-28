@@ -21,8 +21,8 @@ Plan and stages: `docs/superpowers/plans/2026-09-16-contacts-webapp.md`.
 | Screen | Path | Shows |
 |---|---|---|
 | Home | `/` | Total contacts; counts by industry, stage and handling (`none` = unset), each count a link to the Contacts list with that filter applied; the **Get New Contacts** and **Sync Messages** buttons with a panel of their progress and results |
-| Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name or headline |
-| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the conversation as a thread, your messages on the right and theirs on the left, a divider for each day; queued messages; the profile summary. **Approve** stores the message for a later send |
+| Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name, company or headline |
+| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the next step with its date, and notes; the company and the email addresses; the conversation on every channel as one thread, your messages on the right and theirs on the left, a divider for each day, with buttons to show one channel, and a form to log a call or a meeting; queued messages; the profile summary. **Approve** stores the message for a later send |
 | Suggested | `/suggested?show=both\|drafts\|queue` | **Both** (the default), **Drafts** or **Queue**: every `outreach_queue` item in `pending` or `approved` (any kind: reply, follow_up, intro, manual), newest first, then every draft on an `activity` record, newest activity first. **Send approved (N)**, N the approved items, starts `send_messages` with `include_manual: true`: every due approved item, one a minute, at most 50; its progress shows on Home |
 | Suggested message | `/suggested/{doc_id}` | A queued message, editable, with **Reject**, **Approve** and **Send**; the draft with **Save**, **Clear**, **Rework with AI**, **Approve** and **Send**; what they did and the conversation. Opens without an `activity` record when a message is queued for them |
 | Documents | `/documents` | The files in `gs://rr-recovr-public/marketing/`, newest first: type, size, date, the main link with **Copy**, counted opens, number of sublinks, last open |
@@ -36,8 +36,9 @@ starred. The Contact screen's dropdowns and Send, the Home screen's two
 buttons, and My Stars write; the rest only reads.
 
 **Need my answer** opens the Contacts list narrowed to the prospects, leads and
-contacts with no stage who wrote last: their newest readable message is newer
-than your newest readable one, or you never wrote to them. A contact staged
+contacts with no stage who wrote last, on LinkedIn or by email: their newest
+message is newer than your newest message, email, call or meeting, or you never
+wrote to them. A contact staged
 `soft_no`, `reject`, `not_relevant` or `unknown` is left out. A system event,
 a deleted message or a blank one does not count as an answer. The list is sorted by when they wrote, newest
 first; the other filters and the sort still work inside the view, and
@@ -88,10 +89,28 @@ collections `document_links` and `document_requests`. Listing needs
 `roles/storage.objectViewer` on the bucket for the service account; without
 it the page says the bucket could not be listed.
 
-**The conversation** shows the transcript the classifiers read: each message
-is one paragraph, dated to the day, with its line breaks joined. When a
-contact has more than one LinkedIn conversation, each gets a heading. Very
-long histories show the newest 20,000 characters and say so.
+**The conversation** is one list by date: LinkedIn messages, emails, calls and
+meetings, each named by its channel, with its line breaks. With more than one
+channel, buttons show one at a time. An email shows its subject and a link that
+opens it in Gmail; the part it quotes is left out. What another person in an
+email wrote carries their name. All of it is shown; Gemini and Claude read the
+newest 20,000 characters. LinkedIn messages come from Sync Messages. Emails come
+from a Claude session that you ask to copy them: this app has no access to
+Gmail, and the line under the heading says how far the copy goes. **Log a call
+or a meeting** adds your note; **Remove** deletes it again.
+
+**Next step.** What to do next, on which day, and notes. **Done** clears the
+step and the day; the notes stay. For a person in the tracker Sheet the step and
+the day come from the tracker and are edited there; the page shows them, the
+time they were read and a link to the Sheet.
+
+**Company and email.** Two addresses that you can correct here, and the
+tracker's. They decide which emails belong to the contact: after a change the
+stored emails are given out again, and a copy that then belongs to nobody is
+deleted (Gmail keeps the email). No list and no other page shows an address.
+
+**A contact who is not on LinkedIn** (`add_person` in the outreach service) has
+an id that starts with `email.`, no LinkedIn link and no message box.
 
 **Writing a message.** The box above the conversation takes the message
 itself, or a note to expand. The count under it is shown in bold past 1,200
@@ -239,8 +258,8 @@ write that another website's page sends is refused with 403: the browser's
 
 **How the data is loaded.** At startup the app reads every `analysis` document
 (selected fields only, never `summary` or email addresses), every `extracted`
-name, headline and connection date, the fetch queue's connection dates and
-every message into one table in memory; that took 14 to 17 seconds on
+name, headline and connection date, the fetch queue's connection dates, and
+every message, email, call and meeting into one table in memory; that took 14 to 17 seconds on
 2026-09-16 for 28,675 contacts. Lists, filters, sorting, search and counts work
 on that table, so they answer in milliseconds. It is not reloaded on its own:
 press Refresh (about 15 seconds; the page waits) after a notebook or the agent
@@ -277,6 +296,17 @@ docker build -f webapp/Dockerfile -t linkedin-contacts:build .
 $outreach = (Select-String -Path linkedinmcp\platform\ids.env -Pattern '^OUTREACH_URL=(.+)$').Matches[0].Groups[1].Value
 docker run -d --name contacts-local -p 127.0.0.1:8090:8080 -e WEBAPP_DEV_USER=vk@pinnacleservice.co -e WEBAPP_ALLOWED_EMAIL=vk@pinnacleservice.co -e WEBAPP_OUTREACH_URL=$outreach -v "$PWD\vk-linkedin-master-service-account.json:/app/vk-linkedin-master-service-account.json:ro" linkedin-contacts:build
 docker rm -f contacts-local
+```
+
+**A demo with made-up people**, to look at the pages or try the forms: it reads
+and writes no real data and sends nothing (`tests/webapp/demo.py`). From
+`Python/` in PowerShell; it answers at `http://127.0.0.1:8090`, and what you
+change is gone when it stops.
+
+```powershell
+docker build -f webapp/Dockerfile -t linkedin-contacts:demo .
+docker run -d --rm --name contacts-demo -p 127.0.0.1:8090:8080 -v "$PWD\tests:/app/tests:ro" linkedin-contacts:demo uv run --no-sync uvicorn --factory tests.webapp.demo:app --host 0.0.0.0 --port 8080
+docker stop contacts-demo
 ```
 
 Tests, also in the container:

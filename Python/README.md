@@ -298,11 +298,11 @@ a vendor -- and counting it would overstate the reply rate by 35%: 616 contacts
 have sent an inbound message, only 456 have answered one of ours. The test is
 applied per conversation and the totals roll up per contact.
 
-The fields are recomputed whole on every run rather than incremented. The
-classification notebooks replace an `analysis` document wholesale, so any field
-they do not know about is deleted the moment a contact is re-classified -- the
-next sync restores these. For the same reason the pass merges rather than sets:
-`analysis` holds the only copy of some contacts' names and email addresses.
+The fields are recomputed whole on every run rather than incremented, so one
+that is lost comes back on the next sync. The pass merges rather than sets:
+`analysis` holds the only copy of some contacts' names and email addresses. They
+count LinkedIn messages only; emails, calls and meetings are in the collection
+`communications` (`linkedinmcp/README.md`).
 
 The pass is skipped, and says so, when `--max-pages` stopped the backfill
 part-way. A reply is judged against the oldest part of a conversation, which is
