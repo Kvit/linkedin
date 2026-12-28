@@ -638,7 +638,7 @@ def get_conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
     return found
 
 
-def _named(db, analysis: dict[str, dict]) -> dict[str, str | None]:
+def names_of(db, analysis: dict[str, dict]) -> dict[str, str | None]:
     """`{doc_id: name}` for `analysis` rows, `extracted.fullName` the fallback."""
     extracted = _fields_by_id(db, EXTRACTED_COLLECTION, list(analysis), ["fullName"])
     return {doc_id: _name(data, extracted.get(doc_id, {})) for doc_id, data in analysis.items()}
@@ -646,7 +646,7 @@ def _named(db, analysis: dict[str, dict]) -> dict[str, str | None]:
 
 def contact_names(db, doc_ids: list[str]) -> dict[str, str | None]:
     """`{doc_id: name}` of the contacts that exist."""
-    return _named(db, _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName"]))
+    return names_of(db, _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName"]))
 
 
 def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
@@ -655,7 +655,7 @@ def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
     `email` is the first non-empty of `EMAIL_FIELDS`, else `None`.
     """
     analysis = _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName", *EMAIL_FIELDS])
-    names = _named(db, analysis)
+    names = names_of(db, analysis)
     found = {}
     for doc_id, data in analysis.items():
         name = names[doc_id]

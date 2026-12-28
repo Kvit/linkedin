@@ -180,7 +180,7 @@ async def call_tool(name: str, args: dict) -> dict:
 READ_TOOLS = frozenset({
     "get_status", "list_contacts", "get_contact", "get_conversation",
     "list_queue", "list_decisions", "get_run_report", "get_job", "contact_report",
-    "get_user_activity_summary", "fetch_user_activity", "list_documents", "list_document_opens",
+    "get_user_activity_summary", "fetch_user_activity", "list_documents", "list_document_opens", "email_people",
 })
 
 #: The agent-side write tools (task 2g; `queue_message` split into
@@ -188,6 +188,7 @@ READ_TOOLS = frozenset({
 AGENT_WRITE_TOOLS = frozenset({
     "send_follow_up", "send_reply", "cancel_queued", "set_handling", "ask_user", "mark_decision_applied",
     "update_suggested_message", "comment_on_post", "create_document_links", "get_starred_conversations",
+    "store_emails",
 })
 
 #: The human-side tools (task 2g; `clear_handling` by ruling P2-25): only ever
@@ -206,19 +207,20 @@ PROCESS_TOOLS = frozenset({
 
 @pytest.mark.anyio
 async def test_tool_set_is_exact(env, fake_db):
-    """The service exposes exactly thirty-eight tools: `get_status` and twelve
-    read-only tools, ten agent-side write tools, nine human-side tools and
+    """The service exposes exactly forty tools: `get_status` and thirteen
+    read-only tools, eleven agent-side write tools, nine human-side tools and
     the six process steps (MCP v2, `send_messages`, `contact_report` since
     2026-09-15, the three activity tools since 2026-09-19, the three
     document tools since 2026-11-10, `get_starred_conversations` since
-    2026-11-21, and `update_contact` since 2026-11-26). Ledger ruling P2-11: this pins the
+    2026-11-21, `update_contact` since 2026-11-26, and `email_people` and
+    `store_emails` since 2026-12-28). Ledger ruling P2-11: this pins the
     exact set, so a task adding a tool has to change this line and justify
     it.
     """
     async with Client(mcp_server.mcp) as client:
         tools = await client.list_tools()
     assert {tool.name for tool in tools} == READ_TOOLS | AGENT_WRITE_TOOLS | HUMAN_TOOLS | PROCESS_TOOLS
-    assert len(tools) == 38
+    assert len(tools) == 40
     assert all(tool.description for tool in tools), "every tool's docstring is what the agent reads"
 
 
@@ -1833,6 +1835,43 @@ async def test_an_email_contact_cannot_get_a_linkedin_message(write_db):
 def test_an_email_contacts_identity_has_no_linkedin_link():
     assert mcp_server._contact_identity("email.deb-00000", {"firstName": "Deb"}, {}) == ("Deb", None)
     assert mcp_server._contact_identity("ann", {}, {})[1] == "https://www.linkedin.com/in/ann"
+
+
+# --- emails copied by a Claude session --------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_session_asks_whose_mail_to_read_and_stores_the_copies(write_db):
+    seed_contact(write_db, "ann", firstName="Ann", pipeline_stage="lead", email1="ann@x.com")
+
+    asked = await call_tool("email_people", {"mailbox": "me@mine.com"})
+    assert asked["people"] == [{"doc_id": "ann", "name": "Ann", "addresses": ["ann@x.com"], "copied_through": None}]
+    message = {
+        "id": "g1", "thread_id": "t1", "date": "2026-09-01T10:00:00Z", "sender": "ann@x.com", "to": ["me@mine.com"],
+        "subject": "Pricing", "text": "Send me pricing",
+    }
+    answer = await call_tool(
+        "store_emails", {"messages": [message], "mailbox": "me@mine.com", "finished": ["ann"], "through": asked["as_of"]}
+    )
+
+    assert (answer["ok"], answer["stored"]) == (True, 1) and "@" not in repr(answer)
+    again = await call_tool("email_people", {"mailbox": "me@mine.com"})
+    assert again["people"][0]["copied_through"] == asked["as_of"]
+    talk = await call_tool("get_conversation", {"doc_id": "ann"})
+    assert talk["transcript"] == "2026-09-01 Them (email): Send me pricing" and "@" not in repr(talk)
+
+
+@pytest.mark.anyio
+async def test_a_bad_mailbox_or_time_stores_nothing(write_db):
+    before = store_snapshot(write_db)
+    for tool, args in (
+        ("email_people", {"mailbox": "me"}),
+        ("store_emails", {"messages": [], "mailbox": "me", "finished": [], "through": "2026-09-01"}),
+        ("store_emails", {"messages": [], "mailbox": "me@mine.com", "finished": [], "through": "yesterday"}),
+    ):
+        payload = await call_tool(tool, args)
+        assert (payload["ok"], payload["reason"]) == (False, "invalid")
+    assert store_snapshot(write_db) == before
 
 
 # --- process steps and get_job (MCP v2) -------------------------------------------
