@@ -15,6 +15,9 @@ from .resources.search import SearchResource
 from .resources.users import UsersResource
 from .transport import Transport
 
+#: Unipile's `type` of a LinkedIn account; a Gmail account is `GOOGLE_OAUTH`.
+LINKEDIN = "LINKEDIN"
+
 
 class UnipileClient:
     """Entry point for every LinkedIn contact and messaging operation.
@@ -88,16 +91,26 @@ class UnipileClient:
 
     @property
     def account_id(self) -> str:
-        """The connected account, from settings or resolved once on first use."""
+        """The LinkedIn account, from settings or resolved once on first use.
+
+        Chosen by type, never by its place in the list: a mail account can be
+        connected to the same tenant.
+        """
         if self._account_id is None:
-            accounts = self.accounts.list()
-            if not accounts:
+            linkedin = [account for account in self.accounts.list() if account.type == LINKEDIN]
+            if not linkedin:
                 raise ConfigError(
                     type="config/no_account",
-                    title="No account is connected to this Unipile tenant",
+                    title="No LinkedIn account is connected to this Unipile tenant",
                     detail="Connect a LinkedIn account, or set UNIPILE_ACCOUNT_ID.",
                 )
-            self._account_id = accounts[0].id
+            if len(linkedin) > 1:
+                raise ConfigError(
+                    type="config/several_accounts",
+                    title=f"{len(linkedin)} LinkedIn accounts are connected to this Unipile tenant",
+                    detail="Set UNIPILE_ACCOUNT_ID to the one to use.",
+                )
+            self._account_id = linkedin[0].id
         return self._account_id
 
     @property

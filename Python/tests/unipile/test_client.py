@@ -88,6 +88,39 @@ def test_no_connected_account_is_a_clear_error():
 
 
 @respx.mock
+def test_the_linkedin_account_is_chosen_whatever_the_order():
+    """A mail account can be connected to the same tenant, and be listed first."""
+    respx.get(f"{BASE}/api/v1/accounts").mock(
+        return_value=httpx.Response(200, json={
+            "items": [{"id": "MAIL-1", "type": "GOOGLE_OAUTH"}, {"id": "LI-1", "type": "LINKEDIN"}],
+            "cursor": None,
+        })
+    )
+
+    with UnipileClient(settings()) as client:
+        assert client.account_id == "LI-1"
+
+
+@pytest.mark.parametrize(("accounts", "kind"), [
+    ([{"id": "MAIL-1", "type": "GOOGLE_OAUTH"}], "config/no_account"),
+    ([{"id": "LI-1", "type": "LINKEDIN"}, {"id": "LI-2", "type": "LINKEDIN"}], "config/several_accounts"),
+])
+@respx.mock
+def test_no_linkedin_account_or_two_is_a_clear_error(accounts, kind):
+    from lib.unipile.errors import ConfigError
+
+    respx.get(f"{BASE}/api/v1/accounts").mock(
+        return_value=httpx.Response(200, json={"items": accounts, "cursor": None})
+    )
+
+    with UnipileClient(settings()) as client:
+        with pytest.raises(ConfigError) as error:
+            _ = client.account_id
+
+    assert error.value.type == kind
+
+
+@respx.mock
 def test_profile_fetches_use_the_configured_default_sections(profile_body):
     respx.get(f"{BASE}/api/v1/accounts").mock(
         return_value=httpx.Response(200, json=ACCOUNTS_BODY)

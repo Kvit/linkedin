@@ -163,7 +163,7 @@ percentage; these act on that reading, independently of the caps above.
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `UNIPILE_ACCOUNT_ID` | resolved from `GET /accounts` | Pin a specific connected account. |
+| `UNIPILE_ACCOUNT_ID` | the one `LINKEDIN` account of `GET /accounts` | Pin a specific LinkedIn account. Needed only when two are connected. |
 | `UNIPILE_PROFILE_SECTIONS` | `about,experience,education,skills,certifications,languages,projects` | Sections to request. Without them the API returns no experience, education, skills or About text at all. Asking for more also gives LinkedIn more to withhold. |
 | `UNIPILE_TIMEOUT_SECONDS` | `30` | HTTP timeout per request. Reads retry 4 times over 2/10/30s on 5xx and network errors; writes are never retried. |
 
