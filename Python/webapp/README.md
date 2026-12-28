@@ -307,8 +307,11 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.6.0`, revision `linkedin-contacts-00018-ph4`, deployed
-2026-12-08 17:33 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
+**Running now:** `v1.6.1`, revision `linkedin-contacts-00019-cs6`, deployed
+2026-12-28 19:49 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
+the Unipile account is chosen by its type, `LINKEDIN` (commit 662e7be). Its
+application startup took 22 seconds. Before it, `v1.6.0`, revision
+`linkedin-contacts-00018-ph4`, 2026-12-08 17:33 (UTC):
 queued messages on the Suggested screen (Both / Drafts / Queue, the Queued
 message section with Reject, Approve and Send) and **Send approved**. Before
 it, `v1.5.1`, revision `linkedin-contacts-00017-ws2`, 2026-12-08 16:34 (UTC):
