@@ -354,10 +354,14 @@ def classify_stages(job) -> dict:
     newest inbound message or email is not classified yet -- or of `doc_ids` only,
     `force` classifying them again whatever is stored -- at most `limit`,
     newest conversations first, through `pipeline.run_pipeline`. A new
-    `lead` raises one alert, as `sync_messages` does. A dry run plans
-    with `pipeline.plan_pipeline` alone: it lists who would be classified
-    and calls no Gemini."""
+    `lead` raises one alert, as `sync_messages` does. Then every contact who
+    wrote last is checked for an answer they wait for (`reply_check`), without
+    a limit. A dry run plans with `pipeline.plan_pipeline` and
+    `reply_check.plan` alone: it lists who would be classified, counts who
+    would be checked and calls no Gemini."""
     import pipeline
+
+    from linkedinmcp import reply_check
 
     params = job.params
     doc_ids = params.get("doc_ids") or None
@@ -381,17 +385,17 @@ def classify_stages(job) -> dict:
         ]
         return {
             "dry_run": True, "would_classify": len(planned[:limit]), "would_mark_silent": len(silent),
-            "tally": tally, "contacts": rows,
+            "would_check": len(reply_check.plan(transcripts, stored, force=forced)), "tally": tally, "contacts": rows,
         }
 
-    run = asyncio.run(pipeline.run_pipeline(db, clients.gemini_client(), contacts=doc_ids, force=force, limit=limit))
+    run, replies = jobs.classify_and_check(db, contacts=doc_ids, force=force, limit=limit)
     new_leads = jobs._alert_new_leads(db, run.rows, job.state.now())
     rows = [
         {"doc_id": row["doc_id"], "previous_stage": row["previous_stage"], "stage": row["stage"], "reason": row["reason"]}
         for row in run.rows
     ]
     return {"classified": len(run.rows), "failed": run.failed, "new_leads": new_leads, "tally": run.tally,
-            "contacts": rows[:MAX_ROWS]}
+            "replies_checked": replies, "contacts": rows[:MAX_ROWS]}
 
 
 # =============================================================================

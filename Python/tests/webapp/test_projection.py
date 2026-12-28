@@ -98,6 +98,34 @@ def test_needs_answer_is_who_wrote_last_by_readable_messages():
     assert page["doc_id"].to_list() == ["eve", "dee"] and total == 2  # prospect, and no stage
 
 
+def test_need_my_answer_shows_who_waits_and_who_is_not_checked_yet():
+    db = FakeFirestore()
+    seen = {"reply_waiting_for": "", "pipeline_stage": "lead"}
+    for number, (doc_id, fields) in enumerate({
+        "needed": {"reply_verdict": "needed", "reply_message_id": "m-needed"},
+        "optional": {"reply_verdict": "optional", "reply_message_id": "m-optional"},
+        "none": {"reply_verdict": "none", "reply_message_id": "m-none"},
+        "unchecked": {},
+        "wrote-again": {"reply_verdict": "none", "reply_message_id": "older", "reply_dismissed_id": "older"},
+        "dismissed": {"reply_verdict": "needed", "reply_message_id": "m-dismissed", "reply_dismissed_id": "m-dismissed"},
+        "excluded": {"reply_verdict": "needed", "reply_message_id": "m-excluded", "handling": "exclude"},
+        "declined": {"reply_verdict": "needed", "reply_message_id": "m-declined", "pipeline_stage": "soft_no"},
+    }.items(), 1):
+        db.collection("analysis").document(doc_id).set(seen | fields)
+        _message(db, f"m-{doc_id}", doc_id, 0, number, "Hello?")
+    frame = projection.load_frame(db)
+
+    def shown(**params):
+        filters = projection.Filters.from_params({"view": "needs_answer", **params}, projection.choices(frame))
+        return projection.query(frame, filters=filters, sort="last_received_at")[0]["doc_id"].to_list(), filters.params()
+
+    assert shown() == (["excluded", "wrote-again", "unchecked", "needed"], {"view": "needs_answer"})
+    assert shown(reply="nope") == shown()
+    assert shown(reply="optional") == (["optional"], {"view": "needs_answer", "reply": "optional"})
+    everybody = ["excluded", "dismissed", "wrote-again", "unchecked", "none", "optional", "needed"]
+    assert shown(reply="all") == (everybody, {"view": "needs_answer", "reply": "all"})
+
+
 def _other(db, entry_id, contact, day, *, channel="email", wrote=False, is_sender=0):
     """An email, a call or a meeting of `contact`; `wrote` when it is an email from them."""
     db.collection("communications").document(entry_id).set({

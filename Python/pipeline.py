@@ -110,10 +110,16 @@ Return JSON with exactly the keys stage and reason. reason is one sentence in En
 CHANNELS = {"linkedin": "LinkedIn", "email": "email", "call": "call", "meeting": "meeting"}
 
 
+#: The text of a post or a file we sent without a word: it is an answer too.
+SHARED = "(shared a post or a file)"
+
+
 def _message_entry(document, body: dict) -> dict | None:
     """One LinkedIn message as an entry, or `None` when it is left out."""
     text = (body.get("text") or "").strip()
     is_sender = body.get("is_sender")
+    if not text and is_sender == 1 and body.get("attachments"):
+        text = SHARED  # ours only: theirs would move the key a stage is stored under
     if (
         not body.get("contact_doc_id")
         or body.get("timestamp") is None
@@ -177,9 +183,10 @@ def build_transcripts(documents, communications=()) -> dict[str, dict]:
     Args:
         documents: Streamed `messages` documents exposing ``.id`` and
             ``.to_dict()``, projected to chat_id, contact_doc_id, is_sender,
-            timestamp, text, is_event and deleted. A message is left out when it
+            timestamp, text, is_event, deleted and attachments. A message is left out when it
             has no contact, no timestamp, an ``is_sender`` other than 0 or 1,
-            ``is_event == 1``, ``deleted == 1`` or no text.
+            ``is_event == 1``, ``deleted == 1`` or no text. A post or a file we
+            sent without text is kept, as `SHARED`.
         communications: Streamed `communications` documents: emails, calls and
             meetings. One without a timestamp, a known channel or text is left out.
 
@@ -458,9 +465,10 @@ PAGE_SIZE = 250
 COMMUNICATION_FIELDS = [
     "channel", "contact_doc_ids", "from_doc_ids", "from_name", "is_sender", "timestamp", "subject", "text", "url", "trimmed",
 ]
-MESSAGE_FIELDS = ["chat_id", "contact_doc_id", "is_sender", "timestamp", "text", "is_event", "deleted"]
+MESSAGE_FIELDS = ["chat_id", "contact_doc_id", "is_sender", "timestamp", "text", "is_event", "deleted", "attachments"]
 ANALYSIS_FIELDS = [
-    "summary", "profileUrl", "pipeline_stage", "pipeline_message_id", "pipeline_classified_at", "hand_set", *ON_FILE_FIELDS,
+    "summary", "profileUrl", "pipeline_stage", "pipeline_message_id", "pipeline_classified_at", "hand_set", "reply_message_id",
+    *ON_FILE_FIELDS,
 ]
 
 logger = logging.getLogger("pipeline")
@@ -582,6 +590,10 @@ class PipelineRun:
     tally: dict[str, int]
     rows: list[dict] = field(default_factory=list)
     failed: int = 0
+    #: What the run read, for the reply check that follows it
+    #: (`linkedinmcp.reply_check`): `load_transcripts` and `load_contacts`.
+    transcripts: dict[str, dict] = field(default_factory=dict)
+    stored: dict[str, dict] = field(default_factory=dict)
 
     @property
     def stages(self) -> Counter:
@@ -645,7 +657,7 @@ async def run_pipeline(
 
     mark_silent(db, analysis_ref, silent, dry_run=dry_run)
 
-    run = PipelineRun(tally=tally)
+    run = PipelineRun(tally=tally, transcripts=transcripts, stored=stored)
     semaphore = asyncio.Semaphore(concurrency)
     finished = 0
     started = time.monotonic()

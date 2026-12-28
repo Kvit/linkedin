@@ -23,7 +23,7 @@ import pytest
 
 import messages_sync
 import pipeline
-from linkedinmcp import clients, decisions, jobs, state
+from linkedinmcp import clients, decisions, jobs, reply_check, state
 from tests.linkedinmcp.fake_firestore import FakeFirestore
 from tests.linkedinmcp.fake_unipile import FakeUnipile, make_settings, store_snapshot, write_template
 
@@ -454,22 +454,27 @@ def test_webhook_uses_the_given_state_for_the_sync_request():
 # =============================================================================
 
 
-def test_default_classify_runs_the_pipeline_on_a_new_gemini_client_and_returns_its_rows(monkeypatch):
-    """At most 50 Gemini calls a run (ruling P5-4: `limit=50`, newest
-    conversations first): a backlog is worked through over several syncs,
-    never in one long one."""
+def test_default_classify_stages_then_checks_the_replies_on_one_gemini_client(monkeypatch):
+    """At most 50 stages a run (ruling P5-4: `limit=50`, newest conversations
+    first). The reply check has no limit and reads what the stages read."""
     db = FakeFirestore()
     gemini = object()
     calls = []
+    run = SimpleNamespace(rows=[{"doc_id": "jane-roe", "stage": "lead"}])
 
     async def fake_run_pipeline(db_arg, client_arg, **kwargs):
         calls.append((db_arg, client_arg, kwargs))
-        return SimpleNamespace(rows=[{"doc_id": "jane-roe", "stage": "lead"}])
+        return run
+
+    async def fake_check(db_arg, client_arg, run_arg, **kwargs):
+        calls.append((db_arg, client_arg, run_arg, kwargs))
+        return {"needed": 1, "optional": 0, "none": 0, "failed": 0}
 
     monkeypatch.setattr(clients, "gemini_client", lambda: gemini)
     monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(reply_check, "check_replies", fake_check)
 
-    rows = jobs.default_classify(db)
+    rows, replies = jobs.default_classify(db)
 
-    assert rows == [{"doc_id": "jane-roe", "stage": "lead"}]
-    assert calls == [(db, gemini, {"limit": 50})]
+    assert rows == [{"doc_id": "jane-roe", "stage": "lead"}] and replies["needed"] == 1
+    assert calls == [(db, gemini, {"limit": 50}), (db, gemini, run, {"force": frozenset()})]

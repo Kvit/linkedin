@@ -147,6 +147,9 @@ header.site form.stars { margin: 0; }
 .views a + a { border-left: 1px solid var(--hematoxylin); }
 .views a:hover { background: var(--hematoxylin-wash); }
 .views a[aria-current="page"] { background: var(--hematoxylin); color: var(--slide); }
+/* What the contact waits for, with Dismiss, above the message box. */
+.reply-bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; margin-bottom: 1rem; padding: 0.45rem 0.75rem; background: var(--eosin-wash); border-left: 3px solid var(--eosin); }
+.reply-bar p, .reply-bar form { margin: 0; }
 
 main { padding: 1.25rem; max-width: 110rem; }
 

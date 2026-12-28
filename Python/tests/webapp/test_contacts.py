@@ -312,3 +312,41 @@ def test_an_email_contact_has_no_linkedin_link_on_any_page(client, db):
         assert page.status_code == 200 and "Deb" in page.text
         assert "linkedin.com" not in page.text
     assert "https://www.linkedin.com/in/ann" in client.get("/contacts?q=Ann").text
+
+
+def test_dismiss_takes_them_off_need_my_answer_until_they_write_again(client, db):
+    db.collection("analysis").document("ann").set(
+        {"reply_verdict": "needed", "reply_waiting_for": "the price <b>", "reply_message_id": "m2"}, merge=True)
+    client.app.state.contacts.rebuild()
+    listed = "/contacts?view=needs_answer&sort=last_received_at&dir=desc"
+    page = client.get(listed).text
+    assert "the price &lt;b&gt;" in page and "Waiting for me (1)" in page and 'name="message_id" value="m2"' in page
+    assert "<strong>Waiting for:</strong> the price &lt;b&gt;" in client.get("/contacts/ann").text
+    before = _stored(db)
+
+    response = client.post("/contacts/ann/dismiss", data={"message_id": "m2", "to": "list"},
+                           headers={"referer": f"http://testserver{listed}"}, follow_redirects=False)
+
+    assert (response.status_code, response.headers["location"]) == (303, listed)
+    assert _stored(db) == before | {"reply_dismissed_id": "m2"}  # stage, handling and the rest stay
+    page = client.get(listed).text
+    assert "Waiting for me (0)" in page and "All who wrote last (1)" in page and 'data-row="ann"' not in page
+    assert 'Need my answer <span class="count">0</span>' in page
+    assert "dismissed until they write again" in client.get(f"{listed}&reply=all").text
+
+    page = client.get("/contacts/ann").text
+    assert "dismissed until they write again" in page and 'action="/contacts/ann/undismiss"' in page
+    assert client.post("/contacts/ann/undismiss", follow_redirects=False).headers["location"] == "/contacts/ann?note=undismissed"
+    assert "Waiting for me (1)" in client.get(listed).text
+
+    client.post("/contacts/ann/dismiss", data={"message_id": "m2"})
+    _mail(db, "mail.9", day=9, text="Any news?")
+    client.app.state.contacts.rebuild()
+    page = client.get(listed).text
+    assert "Waiting for me (1)" in page and "not checked yet" in page
+
+
+def test_dismiss_never_creates_a_contact_and_needs_a_message(client, db):
+    assert client.post("/contacts/nobody/dismiss", data={"message_id": "m2"}).status_code == 404
+    assert client.post("/contacts/ann/dismiss", data={"message_id": ""}).status_code == 422
+    assert not db.collection("analysis").document("nobody").get().exists

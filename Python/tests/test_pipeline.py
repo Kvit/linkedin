@@ -113,6 +113,18 @@ def test_events_deletions_blank_text_and_unplaceable_messages_are_left_out():
     assert out["ann"]["inbound_total"] == 0
 
 
+def test_a_post_we_share_without_text_is_our_answer_and_theirs_changes_no_key():
+    out = build_transcripts([
+        _msg("m1", "c1", "ann", 0, _day(1), "Interesting"),
+        _msg("m2", "c1", "ann", 1, _day(2), "", attachments=[{"type": "linkedin_post"}]),
+        _msg("m3", "c1", "ann", 0, _day(3), "", attachments=[{"type": "img"}]),
+        _msg("m4", "c1", "ann", 1, _day(4), "", attachments=[]),
+    ])
+
+    assert out["ann"]["transcript"].endswith("2026-01-02 Me: (shared a post or a file)")
+    assert (out["ann"]["newest_inbound_id"], out["ann"]["newest_outbound_date"]) == ("m1", _day(2))
+
+
 def test_a_contact_with_nothing_readable_is_absent():
     out = build_transcripts([_msg("e", "c1", "ann", 0, _day(1), "joined", is_event=1)])
 

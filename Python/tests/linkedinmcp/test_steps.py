@@ -14,7 +14,7 @@ import pytest
 
 import pipeline
 import profiles
-from linkedinmcp import clients, fetch_queue, jobs, monitor, queue, state, steps
+from linkedinmcp import clients, fetch_queue, jobs, monitor, queue, reply_check, state, steps
 from tests.linkedinmcp.fake_firestore import FakeFirestore
 from tests.linkedinmcp.fake_unipile import (
     FakeUnipile,
@@ -220,7 +220,7 @@ def test_a_dry_classify_stages_plans_the_new_replies_without_calling_gemini(db, 
 
     result = steps.classify_stages(make_job(db, make_settings(tmp_path), "classify_stages", {"dry_run": True}))
 
-    assert result["would_classify"] == 1
+    assert result["would_classify"] == 1 and result["would_check"] == 1
     assert [row["doc_id"] for row in result["contacts"]] == ["lee"]
     assert db.collection("analysis").document("lee").get().to_dict().get("pipeline_stage") is None
 
@@ -248,8 +248,12 @@ def test_classify_stages_reads_an_email_and_alerts_a_new_lead(db, tmp_path, monk
         read.append(transcript)
         return pipeline.PipelineAnalysis(stage="lead", reason="asked what it costs")
 
+    async def waits(client, contact, transcript):
+        return reply_check.ReplyCheck(reply="needed", waiting_for="the price")
+
     monkeypatch.setattr(clients, "gemini_client", lambda: object())
     monkeypatch.setattr(pipeline, "classify_conversation", judge)
+    monkeypatch.setattr(reply_check, "judge", waits)
     monkeypatch.setattr(jobs, "_alert_new_leads", lambda db, rows, now: alerts.extend(rows) or len(rows))
     seed_contact(db, "lee", pipeline_stage="prospect")
     seed_message(db, "m1", "lee", is_sender=1, timestamp=NOW - timedelta(days=3), text="Hi Lee")
@@ -261,6 +265,8 @@ def test_classify_stages_reads_an_email_and_alerts_a_new_lead(db, tmp_path, monk
     assert len(read) == 1 and "Them (email): What does it cost?" in read[0] and "Me (LinkedIn): Hi Lee" in read[0]
     stored = db.collection("analysis").document("lee").get().to_dict()
     assert (stored["pipeline_stage"], stored["pipeline_message_id"]) == ("lead", "mail.1")
+    assert (stored["reply_verdict"], stored["reply_message_id"]) == ("needed", "mail.1")
+    assert result["replies_checked"] == {"needed": 1, "optional": 0, "none": 0, "failed": 0}
 
 
 # =============================================================================

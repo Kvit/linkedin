@@ -36,11 +36,20 @@ starred. The Contact screen's dropdowns and Send, the Home screen's two
 buttons, and My Stars write; the rest only reads.
 
 **Need my answer** opens the Contacts list narrowed to the prospects, leads and
-contacts with no stage who wrote last, on LinkedIn or by email: their newest
+contacts with no stage who wrote last, on LinkedIn or by email, and wait for
+something from you. They wrote last when their newest
 message is newer than your newest message, email, call or meeting, or you never
 wrote to them. A contact staged
 `soft_no`, `reject`, `not_relevant` or `unknown` is left out. A system event,
-a deleted message or a blank one does not count as an answer. The list is sorted by when they wrote, newest
+a deleted message or a blank one does not count as an answer; a post or a file
+you shared without text does. Whether they wait is read by `gemini-helium`, once
+per message from them, after the stages in Sync Messages and `classify_stages`
+(`linkedinmcp/reply_check.py`); the column **Waiting for** says for what. A
+contact not checked yet is on the list too, marked "not checked yet". **Optional**
+shows those who said something without asking, and **All who wrote last** everybody.
+**Dismiss**, on each row and on the Contact screen, takes a contact off the list
+until they write again; the Contact screen has **Undo**. Handling makes no
+difference: a contact on `exclude` is listed until dismissed. The list is sorted by when they wrote, newest
 first; the other filters and the sort still work inside the view, and
 **Show all contacts** leaves it. The number is counted when the data is
 loaded, so press **Refresh** after a sync or after answering someone.
@@ -121,16 +130,17 @@ characters, the limit the outreach service applies.
   the contact's classification, whole profile summary and conversation as
   context (the text the stage classifier reads), and puts the message it
   writes in the box; **Undo** brings the note back. It asks for a note
-  between two executives in your voice: the note is the whole content (no
-  call, demo, meeting length, date, price or promise it does not name), the
+  between two executives in your voice: it takes the points of the note and
+  makes one short, coherent message of them, adding no
+  call, demo, meeting length, date, price or promise the note does not name. The
   conversation only makes it specific and is never retold, a short note makes
   a short message ("check status" is one or two sentences), one paragraph,
   "Hi" and the first name, no sign-off, no email address or phone number, no
   sales jargon and none of the listed stock phrases ("jump on a call", "just
   following up", "let me know if you have any questions" and others). The line under the box names the
   model version that wrote it and the seconds it took. Nothing is stored.
-  The model is `WEBAPP_EXPAND_MODEL`, by default `gemini-pro-latest`, Google's
-  name for its newest Pro model.
+  The model is `WEBAPP_EXPAND_MODEL`, by default `gemini-4-neon`, at the
+  model's own thinking level; about ten seconds. **Rework with AI** uses it too.
 - **Send** sends the box's text to the contact at once through Unipile. It is
   refused, with the text kept and the reason shown, when the text check
   fails (empty, too long, a `{slot}` left in; links to any domain pass),
@@ -388,7 +398,7 @@ gcloud run services logs read linkedin-contacts --region us-central1 --project v
 | `WEBAPP_ALLOWED_EMAIL` | The one Google account allowed in |
 | `WEBAPP_IAP_AUDIENCE` | The IAP JWT audience, computed by `deploy.cmd` |
 | `WEBAPP_OUTREACH_URL` | The outreach service's MCP URL, for the Home buttons and the sync after a send |
-| `WEBAPP_EXPAND_MODEL` | The Gemini model of Expand with AI; default `gemini-pro-latest` |
+| `WEBAPP_EXPAND_MODEL` | The Gemini model of Expand with AI; default `gemini-4-neon` |
 | `WEBAPP_DEV_USER` | Local runs only |
 
 **Cost.** One instance stays up (`--min-instances=1`) so the contact table is

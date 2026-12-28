@@ -91,6 +91,19 @@
 </aside>
 
 <div class="contact-main">
+{% if listed and listed.reply %}
+<section class="reply-bar" aria-label="Need my answer">
+  <p><strong>{{ "Waiting for" if listed.reply == "needed" else "Need my answer" }}:</strong> {{ reply_text(listed) }}</p>
+  {% if listed.reply == "dismissed" %}
+  <form method="post" action="{{ base }}/undismiss"><button type="submit" class="link">Undo</button></form>
+  {% else %}
+  <form method="post" action="{{ base }}/dismiss">
+    <input type="hidden" name="message_id" value="{{ listed.last_received_id }}">
+    <button type="submit" title="Take them off Need my answer until they write again">Dismiss</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 <section class="compose" aria-labelledby="compose-title">
   {% if not on_linkedin %}
   <h2 id="compose-title">Email contact</h2>

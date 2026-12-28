@@ -1926,7 +1926,8 @@ def _launch(step: str, params: dict) -> dict[str, Any]:
         "react to them -- cancel queued items for anyone who replied, refresh the contact stats, "
         "settle sends whose outcome was unknown and, with `classify` (default true), stage the new "
         "replies with Gemini and raise one `lead` alert per new lead. Its result lists each staged "
-        "reply (`staged`: `doc_id`, `previous_stage`, `stage`, `reason`; at most 50). Nothing runs this "
+        "reply (`staged`: `doc_id`, `previous_stage`, `stage`, `reason`; at most 50), and `replies_checked` "
+        "counts who waits for an answer (`needed`, `optional`, `none`, `failed`). Nothing runs this "
         "on a schedule. `send_messages` refuses a message to someone whose reply is stored, so run this "
         "before `send_messages` to catch replies that arrived since the last sync."
     )
@@ -1998,7 +1999,9 @@ def classify_contacts(
         "first, with Gemini. A stage a person set by hand in the contacts webapp -- `pipeline_stage` "
         "named in the contact's `hand_set` -- stays until the contact writes again or `force` is given. "
         "A contact who becomes a `lead` raises one alert. `sync_messages` "
-        "already stages new replies; run this for any it did not reach, or to re-stage a contact."
+        "already stages new replies; run this for any it did not reach, or to re-stage a contact. "
+        "Then every contact who wrote last and was not checked yet is checked for an answer they wait for "
+        "(`replies_checked`; `would_check` in a dry run), which the webapp's Need my answer list shows."
     )
 )
 def classify_stages(

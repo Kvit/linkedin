@@ -43,6 +43,8 @@ dropdowns' values are the classifiers' own vocabulary: `profiles.Industry`,
   the tracker's: the page shows them and refuses to change them.
 - The addresses are `emails.set_addresses`, which also gives the stored
   emails to their people again and deletes those that belong to nobody.
+- Dismiss stores the id of their newest message as `reply_dismissed_id`:
+  Need my answer leaves them out until they write again. Undo clears it.
 - A call or a meeting is added to `communications` and can be removed; an
   email cannot.
 
@@ -132,6 +134,8 @@ NOTES = {
     "log_date": "Not added: the date is not a date, or it is after today.",
     "log_note": "Not added: write a note about the call or meeting.",
     "not_removed": "Not removed: it is not a call or a meeting of this contact.",
+    "dismissed": "Dismissed: off Need my answer until they write again.",
+    "undismissed": "Back on Need my answer.",
 }
 
 
@@ -234,7 +238,7 @@ def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: 
             tracker_addresses=sorted(addresses - {reads.clean_address(value) for value in own.values()}),
             has_address=bool(addresses), copied_through=emails.copied_through(stored),
             today=clock.utcnow().astimezone(ZoneInfo(tz)).date().isoformat(),
-            connected_at=connected_at, fields=fields, notice=notice,
+            connected_at=connected_at, fields=fields, notice=notice, listed=listed,
             compose={"text": "", "refusal": None, "warnings": [], "open_item": None, "action": "send",
                      "approve_url": f"/contacts/{quote(doc_id, safe='')}/approve", **(compose or {}),
                      "token": secrets.token_urlsafe(16)},
@@ -273,6 +277,29 @@ def release_field(request: Request, doc_id: str, name: Annotated[str, Form()]):
     reference.set({"hand_set": hand_set, "hand_set_at": firestore.SERVER_TIMESTAMP}, merge=True)
     request.app.state.contacts.patch(doc_id, hand_set=hand_set)
     return _back(doc_id, released=name)
+
+
+def _set_dismissed(request: Request, doc_id: str, message_id: str | None) -> None:
+    reference, _ = _existing(clients.firestore_client(), doc_id)
+    reference.set({"reply_dismissed_id": message_id}, merge=True)
+    request.app.state.contacts.patch(doc_id, reply_dismissed_id=message_id)
+
+
+@router.post("/contacts/{doc_id}/dismiss")
+def dismiss(request: Request, doc_id: str, message_id: Annotated[str, Form(min_length=1)], to: Annotated[str, Form()] = ""):
+    """Take the contact off Need my answer until they write again.
+    `message_id` is their newest message on the page pressed, so one that
+    arrived since keeps them on the list. The list's button comes back to the
+    list."""
+    _set_dismissed(request, doc_id, message_id)
+    return RedirectResponse(render.back_to(request), status_code=303) if to == "list" else _back(doc_id, note="dismissed")
+
+
+@router.post("/contacts/{doc_id}/undismiss")
+def undismiss(request: Request, doc_id: str):
+    """Take a dismissal back."""
+    _set_dismissed(request, doc_id, None)
+    return _back(doc_id, note="undismissed")
 
 
 async def _posted(request: Request) -> dict[str, str]:

@@ -26,7 +26,7 @@
     </form>
     <a class="view-button" href="/contacts?view=needs_answer&amp;sort=last_received_at&amp;dir=desc"
       {%- if request.query_params.get("view") == "needs_answer" %} aria-current="page"{% endif %}
-      title="Prospects, leads and contacts with no stage whose newest message is theirs, newest first">Need my answer <span class="count">{{ needs_answer }}</span></a>
+      title="Prospects, leads and contacts with no stage who wrote last and wait for something from you, newest first">Need my answer <span class="count">{{ needs_answer }}</span></a>
     <form method="post" action="/stars" class="stars">
       <button type="submit" class="view-button mine"
         {%- if request.query_params.get("view") == "stars" %} aria-current="page"{% endif %}

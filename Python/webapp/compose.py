@@ -101,14 +101,14 @@ def expand_instructions(max_chars: int) -> str:
 # Input
 PROFILE: the classification on file, then a mechanical dump of the contact's LinkedIn profile; read the professional content.
 {CONVERSATION_LINES}
-NOTE: what Vitali wants this message to say, often in shorthand.
+NOTE: the points Vitali wants to make, often in shorthand.
 
 # Task
-Write the one message Vitali sends next, in Vitali's voice, in the first person.
-- The NOTE is the whole content. Say what it says and keep every fact, name and number in it. Ask only what it asks: add no call, demo, meeting length, date, next step, price, promise or claim that the NOTE does not contain.
-- The CONVERSATION is what both people already know. Use it to make the message specific: name the open item in the fewest words that identify it, and never retell the conversation or list its details. They remember what they wrote.
+Take the points in the NOTE and turn them into one short but coherent message, in Vitali's voice, in the first person.
+- Cover every point, join them into sentences that follow from each other, and stop. Keep every fact, name and number.
+- Add nothing the NOTE does not say: no call, demo, meeting length, date, next step, price, promise or claim.
+- Use the CONVERSATION only to understand the points and to name what they are about in a few words. Never retell it.
 - A short NOTE makes a short message. "check status" is one or two sentences asking where the open item from the conversation stands.
-- When the contact wrote last, answer their newest message.
 - Match the language of the conversation.
 - Plain text in one paragraph: no markdown, no bullet symbols, no blank lines, no subject line, no placeholders such as [Name] or {{first_name}}, and no link unless the NOTE contains one.
 - Never write an email address or a phone number, not even one from the CONVERSATION, unless the NOTE contains it.

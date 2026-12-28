@@ -142,6 +142,10 @@ def create_app(
                 request, rows=found.to_dicts(), total=total, q=q, sort=sort, dir=dir, page=page, pages=pages,
                 choices=known, filters=filters, link={"q": q, **filters.params(), "sort": sort, "dir": dir},
                 notice=stars_notice(request.query_params) if filters.view == "stars" else "",
+                replies=[
+                    (value, label, frame.filter(projection.needs_my_answer(value)).height)
+                    for value, (label, _shown) in projection.REPLIES.items()
+                ] if filters.view == "needs_answer" else [],
             ),
         )
 

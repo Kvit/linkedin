@@ -33,6 +33,7 @@
   {{ yes_no("received", "Message Received") }}
   <input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ dir }}">
   {% if filters.view %}<input type="hidden" name="view" value="{{ filters.view }}">{% endif %}
+  {% if link.reply %}<input type="hidden" name="reply" value="{{ link.reply }}">{% endif %}
   <button type="submit">Apply</button>
   <a href="/contacts">Clear</a>
 </form>
@@ -40,15 +41,23 @@
 {% if filters.view == "stars" %}
 <p class="view-on"><strong>My Stars:</strong> contacts whose LinkedIn conversation is starred, as of the last press of My Stars. <a href="/contacts?{{ qs(link, view=None) }}">Show all contacts</a></p>
 {% endif %}
-{% if filters.view == "needs_answer" %}
-<p class="view-on"><strong>Need my answer:</strong> prospects, leads and contacts with no stage who wrote last, on LinkedIn or by email, newest first. <a href="/contacts?{{ qs(link, view=None) }}">Show all contacts</a></p>
+{% set answers = filters.view == "needs_answer" %}
+{% if answers %}
+<p class="view-on"><strong>Need my answer:</strong> prospects, leads and contacts with no stage who wrote last, on LinkedIn or by email, and wait for something from you, newest first. <a href="/contacts?{{ qs(link, view=None, reply=None) }}">Show all contacts</a></p>
+<div class="list-bar">
+  <nav class="views" aria-label="Show">
+    {%- for value, label, count in replies %}
+    <a href="/contacts?{{ qs(link, reply=value if value != "needed" else None) }}"{% if value == filters.reply %} aria-current="page"{% endif %}>{{ label }} ({{ count }})</a>
+    {%- endfor %}
+  </nav>
+</div>
 {% endif %}
 <p class="muted">{{ total }} contact{{ "" if total == 1 else "s" }}, page {{ page }} of {{ pages }}</p>
 {% from "_sort.html" import th with context %}
 <div class="table-scroll">
 <table class="list" data-selected-key="contacts:selected">
   <thead><tr>
-    {{ th("name", "Name") }}<th></th>{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
+    {{ th("name", "Name") }}<th></th>{% if answers %}<th>Waiting for</th><th></th>{% endif %}{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
     {{ th("seniority", "Seniority") }}{{ th("pipeline_stage", "Stage") }}{{ th("handling", "Handling") }}
     {{ th("sent_total", "Sent", "num") }}{{ th("replied_total", "Replied", "num") }}{{ th("connected_at", "Connected") }}
     {{ th("last_sent_date", "LinkedIn last sent", "dates") }}{{ th("last_reply_date", "LinkedIn last reply", "dates") }}{{ th("headline", "Headline") }}
@@ -58,6 +67,12 @@
     <tr data-row="{{ row.doc_id }}">
       <td><a href="/contacts/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name or row.doc_id }}</a></td>
       <td>{% set linkedin = profile_url(row.doc_id, row.profileUrl) %}{% if linkedin %}<a href="{{ linkedin }}" target="_blank" rel="noopener" title="Open on LinkedIn">in</a>{% endif %}</td>
+      {% if answers %}
+      <td class="wrap">{{ reply_text(row) }}</td>
+      <td>{% if row.reply != "dismissed" %}<form method="post" action="/contacts/{{ row.doc_id|urlencode }}/dismiss" class="inline">
+        <input type="hidden" name="message_id" value="{{ row.last_received_id }}"><input type="hidden" name="to" value="list">
+        <button type="submit" title="Take them off this list until they write again">Dismiss</button></form>{% endif %}</td>
+      {% endif %}
       <td>{{ row.company or "" }}</td><td>{{ row.industry or "" }}</td><td>{{ row.function or "" }}</td>
       <td>{{ row.seniority or "" }}</td><td>{{ row.pipeline_stage or "" }}</td><td>{{ row.handling or "" }}</td>
       <td class="num">{{ row.sent_total if row.sent_total is not none else "" }}</td>

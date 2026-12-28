@@ -604,8 +604,9 @@ and guard still applies.
 Mirrors the LinkedIn messages newer than the last one it synced (its cursor,
 `runtime_state/messages_sync`), then reacts:
 cancels queued sends for anyone who replied, refreshes contact stats, settles
-sends whose outcome was unknown, and (with `classify`) stages the new replies and
-raises one alert per new lead. Nothing else pulls replies in, so run it before
+sends whose outcome was unknown, and (with `classify`) stages the new replies,
+raises one alert per new lead, and checks who waits for an answer
+(`replies_checked`, see `classify_stages`). Nothing else pulls replies in, so run it before
 `send_messages`: a reply only stops a message once it is stored.
 
 **`get_contacts(days=0, max_profiles=10, dry_run=True)`** -- `new-contacts.ipynb` A-D
@@ -631,7 +632,14 @@ Works out the sales-pipeline stage of every contact whose newest reply, on
 LinkedIn or by email, is not classified yet. An email from before the stage was
 set asks for nothing. Takes the newest conversations first, at most `limit` (1 to 50). `doc_ids`
 narrows it to named contacts, and `force` re-classifies them whatever is stored.
-A contact who becomes a `lead` raises an alert for you.
+A contact who becomes a `lead` raises an alert for you. Then the reply check
+(`reply_check.py`) reads every contact with stage `lead`, `prospect` or none who
+wrote last and was not checked on that message yet, with `gemini-helium`: do they
+wait for an answer (`needed`, `optional`, `none`), and for what. `limit` does not
+count these; a dry run gives their number as `would_check`. The verdict goes to
+`analysis` (`reply_verdict`, `reply_waiting_for`, `reply_message_id`,
+`reply_checked_at`) and decides the webapp's Need my answer list. It never
+changes a stage.
 
 **`send_intro(days=0, industries=None, seniority=None, max=None, doc_ids=None, dry_run=True, tags=None)`** -- `send-intros.ipynb`
 Queues `templates/intro.md`, sent verbatim, to eligible first-degree connections

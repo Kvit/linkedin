@@ -50,6 +50,23 @@ templates.env.globals["qs"] = qs
 templates.env.globals["profile_url"] = profile_url
 
 
+#: What a value of the frame's `reply` column says on a page.
+REPLY_TEXT = {
+    "unchecked": "not checked yet", "optional": "nothing asked, an answer is optional",
+    "none": "no answer needed", "dismissed": "dismissed until they write again",
+}
+
+
+def reply_text(row: dict) -> str:
+    """What a contact on Need my answer waits for, or why nothing."""
+    if row["reply"] == "needed":
+        return row["reply_waiting_for"] or "an answer"
+    return REPLY_TEXT.get(row["reply"], "")
+
+
+templates.env.globals["reply_text"] = reply_text
+
+
 def page_context(request: Request, **extra) -> dict:
     """What `base.html` needs on every screen, from `app.state`."""
     state = request.app.state

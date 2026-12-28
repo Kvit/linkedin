@@ -158,6 +158,7 @@ def test_sync_with_no_cursor_runs_the_forward_pass_from_the_newest_stored_messag
         "classified": 0,
         "new_leads": 0,
         "staged": [],
+        "replies_checked": None,
     }
 
 
@@ -439,7 +440,7 @@ def test_a_change_to_lead_raises_one_alert_per_contact_and_newest_inbound(monkey
 
     def classify(db_arg):
         calls.append(db_arg)
-        return rows
+        return rows, {"needed": 1, "optional": 0, "none": 3, "failed": 0}
 
     first = jobs.sync(db, FakeUnipile(), make_settings(tmp_path), NOW, classify=classify)
     second = jobs.sync(db, FakeUnipile(), make_settings(tmp_path), NOW + timedelta(minutes=5), classify=classify)
@@ -458,6 +459,7 @@ def test_a_change_to_lead_raises_one_alert_per_contact_and_newest_inbound(monkey
     assert "TRANSCRIPT-MUST-NOT-LEAK" not in repr(store_snapshot(db))
     assert calls == [db, db]
     assert (first["classified"], first["new_leads"]) == (4, 2)
+    assert first["replies_checked"] == {"needed": 1, "optional": 0, "none": 3, "failed": 0}
     assert (second["classified"], second["new_leads"]) == (4, 0)
     assert first["staged"][0] == {  # the agent reads who changed from the result
         "doc_id": "erin", "previous_stage": "prospect", "stage": "lead", "reason": "erin asked what the pilot would cost.",

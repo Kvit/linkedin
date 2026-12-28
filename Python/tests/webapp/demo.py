@@ -10,6 +10,7 @@ memory and gone when the demo stops.
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pipeline
 from linkedinmcp import clients, contacts, emails, tracker
 from linkedinmcp.settings import OutreachSettings
 from tests.linkedinmcp.fake_firestore import FakeFirestore
@@ -114,6 +115,16 @@ def _fill(db, now: datetime) -> None:
         ("robert-klein-demo", "meeting", 6, "Showed the demo to Robert and the billing lead."),
     ):
         contacts.log_communication(db, doc_id, channel, ago(days).date(), note, created_by="demo", tz=TZ, now=now)
+
+
+    # What the reply check said; Daniel's newest email is not checked yet.
+    for doc_id, verdict, waiting_for in (
+        ("maya-torres-demo", "needed", "What you do about bundling denials"),
+        ("robert-klein-demo", "needed", "The BAA, to start with one client"),
+    ):
+        newest = pipeline.load_transcripts(db, [doc_id])[doc_id]["newest_inbound_id"]
+        db.collection("analysis").document(doc_id).set(
+            {"reply_verdict": verdict, "reply_waiting_for": waiting_for, "reply_message_id": newest}, merge=True)
 
 
 async def _no_outreach_service(url, api_key, name, arguments) -> dict:

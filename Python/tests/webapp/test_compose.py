@@ -244,13 +244,14 @@ def test_expand_writes_the_message_from_the_note_and_the_conversation(client, mo
     assert answer["ok"] and answer["text"] == "Hi Ann, glad to walk you through it."
     assert answer["model"] == "gemini-3.1-pro-preview-01-2026" and answer["problem"] is None
     [(model, contents, config)] = calls
-    assert model == "gemini-pro-latest"
+    assert model == "gemini-4-neon"
     assert "Ann runs a lab." in contents and "Them: What does it cost?" in contents
     assert contents.endswith("NOTE\noffer a demo next week")
     assert config.system_instruction.startswith("You write LinkedIn messages for Vitali. Recovr by Pinnacle Services")
     assert "stay in touch." in config.system_instruction and "polite" not in config.system_instruction
     assert '"jump on a call"' in config.system_instruction and "No sign-off" in config.system_instruction
     assert "one executive writing to another" in config.system_instruction and "No sales or marketing jargon" in config.system_instruction
+    assert "turn them into one short but coherent message" in config.system_instruction
     assert "At most 1200 characters" in config.system_instruction
 
     assert client.post("/contacts/ann/expand", json={"text": "  "}).json()["ok"] is False

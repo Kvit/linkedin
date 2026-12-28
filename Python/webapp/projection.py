@@ -65,6 +65,8 @@ from typing import Self
 
 import polars as pl
 
+from linkedinmcp.reply_check import ANSWER_STAGES, wrote_last
+
 logger = logging.getLogger(__name__)
 
 ANALYSIS_COLLECTION = "analysis"
@@ -76,6 +78,7 @@ ANALYSIS_FIELDS = [
     "pipeline_stage", "pipeline_reason", "pipeline_classified_at",
     "sent_total", "replied_total", "last_sent_date", "last_reply_date",
     "intro_sent_at", "handling", "hand_set", "profileUrl", "linkedin_starred",
+    "reply_verdict", "reply_waiting_for", "reply_message_id", "reply_dismissed_id",
 ]
 EXTRACTED_SELECT = ["fullName", "occupation", "miniProfile", "connect"]
 #: The columns filled from outside `analysis`, null until a source has them.
@@ -92,7 +95,9 @@ SCHEMA: dict[str, pl.DataType] = {
     "last_sent_date": _DATETIME, "last_reply_date": _DATETIME, "intro_sent_at": _DATETIME,
     "handling": pl.String, "hand_set": _TEXT_LIST, "profileUrl": pl.String, "linkedin_starred": pl.Boolean,
     "connected_at": _DATETIME, "inbound_total": pl.Int64, "last_received_at": _DATETIME, "needs_answer": pl.Boolean,
-    "last_talked_at": _DATETIME,
+    "last_talked_at": _DATETIME, "last_received_id": pl.String,
+    "reply_verdict": pl.String, "reply_waiting_for": pl.String,
+    "reply_message_id": pl.String, "reply_dismissed_id": pl.String,
 }
 
 #: Columns a page may sort on. Anything else falls back to `activity_at`.
@@ -117,10 +122,15 @@ VALUE_FILTERS = {
 #: `linkedinmcp.contacts.NONE` names it for `contact_report`.
 NONE = "none"
 
-#: The pipeline stages Need my answer keeps, `NONE` for no stage: a contact
-#: staged `soft_no`, `reject`, `not_relevant` or `unknown` is left out
-#: however recently they wrote.
-ANSWER_STAGES = ("prospect", "lead", NONE)
+#: The three lists of Need my answer, by their `reply` query value: the label
+#: of the link, and the values of the `reply` column it shows (`_derive`), all
+#: of them for `None`. A contact not checked yet is on the first list, so a
+#: failed check never hides one.
+REPLIES: dict[str, tuple[str, tuple[str, ...] | None]] = {
+    "needed": ("Waiting for me", ("needed", "unchecked")),
+    "optional": ("Optional", ("optional",)),
+    "all": ("All who wrote last", None),
+}
 
 #: The Message Sent and Message Received filters' query values; a missing
 #: or other value is Any.
@@ -176,13 +186,13 @@ def talk(entry: dict | None) -> dict:
     """The columns that come from a contact's conversation, one value of
     `pipeline.load_transcripts`, or `None` for no conversation."""
     if entry is None:
-        return {"inbound_total": 0, "last_received_at": None, "last_talked_at": None, "needs_answer": False}
-    received, sent = entry["newest_inbound_date"], entry["newest_outbound_date"]
+        return {"inbound_total": 0, "last_received_at": None, "last_received_id": None, "last_talked_at": None,
+                "needs_answer": False}
     return {
         "inbound_total": entry["inbound_total"],
-        "last_received_at": received,
+        "last_received_at": entry["newest_inbound_date"], "last_received_id": entry["newest_inbound_id"],
         "last_talked_at": max((item["timestamp"] for item in entry["entries"] if item["channel"] != "linkedin"), default=None),
-        "needs_answer": received is not None and (sent is None or received > sent),
+        "needs_answer": wrote_last(entry),
     }
 
 
@@ -231,7 +241,12 @@ def _derive(frame: pl.DataFrame) -> pl.DataFrame:
     `linkedinmcp.contacts._name`) and `activity_at` (the latest of the two
     LinkedIn dates, the sort `lib.contacts.activity_key` uses, and the newest
     email, call or meeting). `concat_str` yields null on any null input, so
-    both parts are filled."""
+    both parts are filled.
+
+    `reply` is whether they wait for an answer, null for a contact Need my
+    answer does not select (`selected`): `dismissed`, the verdict of
+    `linkedinmcp.reply_check`, or `unchecked`. A verdict or a dismissal about an
+    older message than their newest does not count."""
     joined = pl.concat_str(
         [pl.col("firstName").fill_null("").str.strip_chars(), pl.col("lastName").fill_null("").str.strip_chars()],
         separator=" ",
@@ -239,6 +254,13 @@ def _derive(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.with_columns(
         name=pl.when(joined != "").then(joined).otherwise(pl.col("fullName")),
         activity_at=pl.max_horizontal("last_reply_date", "last_sent_date", "last_talked_at"),
+        reply=pl.when(~selected())
+        .then(None)
+        .when(pl.col("reply_dismissed_id") == pl.col("last_received_id"))
+        .then(pl.lit("dismissed"))
+        .when(pl.col("reply_message_id") == pl.col("last_received_id"))
+        .then(pl.col("reply_verdict").fill_null("unchecked"))
+        .otherwise(pl.lit("unchecked")),
     )
 
 
@@ -259,10 +281,17 @@ def normalized(column: str) -> pl.Expr:
     return pl.col(column).fill_null(NONE)
 
 
-def needs_my_answer() -> pl.Expr:
-    """The Need my answer view, for the list and the header's count alike:
-    the contact wrote last, and their stage is one of `ANSWER_STAGES`."""
+def selected() -> pl.Expr:
+    """Who may wait for an answer: the contact wrote last, and their stage is
+    one of `ANSWER_STAGES`."""
     return pl.col("needs_answer") & normalized("pipeline_stage").is_in(list(ANSWER_STAGES))
+
+
+def needs_my_answer(reply: str = "needed") -> pl.Expr:
+    """One list of Need my answer, a key of `REPLIES`; the header counts the
+    first."""
+    values = REPLIES[reply][1]
+    return pl.col("reply").is_not_null() if values is None else pl.col("reply").is_in(list(values)).fill_null(False)
 
 
 def starred() -> pl.Expr:
@@ -307,7 +336,8 @@ class Filters:
     is `True` for the contacts with a message from us (`sent_total` above
     0), `False` for those with none, `None` for any; `received` the same
     over `inbound_total`. `view` is a key of `VIEWS` or `None`: the
-    `needs_answer` view is `needs_my_answer`, `stars` is `starred`."""
+    `needs_answer` view is `needs_my_answer`, `stars` is `starred`. `reply`
+    is the list of `needs_answer`, a key of `REPLIES`."""
 
     industry: tuple[str, ...] = ()
     function: tuple[str, ...] = ()
@@ -317,6 +347,7 @@ class Filters:
     sent: bool | None = None
     received: bool | None = None
     view: str | None = None
+    reply: str = "needed"
 
     @classmethod
     def from_params(cls, params: Mapping[str, str], known: dict[str, list[str]]) -> Self:
@@ -333,6 +364,7 @@ class Filters:
             sent=YES_NO.get(params.get("sent")),
             received=YES_NO.get(params.get("received")),
             view=params.get("view") if params.get("view") in VIEWS else None,
+            reply=params.get("reply") if params.get("reply") in REPLIES else "needed",
         )
 
     def apply(self, frame: pl.DataFrame) -> pl.DataFrame:
@@ -346,7 +378,7 @@ class Filters:
             if wanted is not None:
                 conditions.append(has if wanted else ~has)
         if self.view == "needs_answer":
-            conditions.append(needs_my_answer())
+            conditions.append(needs_my_answer(self.reply))
         elif self.view == "stars":
             conditions.append(starred())
         return frame.filter(*conditions) if conditions else frame
@@ -356,7 +388,10 @@ class Filters:
         filter as the list of its values."""
         chosen = {name: list(values) for name in VALUE_FILTERS if (values := getattr(self, name))}
         flags = {name: "yes" if wanted else "no" for name in ("sent", "received") if (wanted := getattr(self, name)) is not None}
-        return chosen | flags | ({"view": self.view} if self.view else {})
+        view = {"view": self.view} if self.view else {}
+        if self.view == "needs_answer" and self.reply != "needed":
+            view["reply"] = self.reply
+        return chosen | flags | view
 
 
 def query(

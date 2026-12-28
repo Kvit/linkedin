@@ -278,8 +278,9 @@ def sync(db, client, settings, now, *, dry_run=False, state=None, classify=None)
     3. when the forward pass wrote anything, the per-contact stats refresh;
     4. every `unknown` item is resolved against the stored history (ruling
        P2-8) -- see `_resolve_unknowns`;
-    5. when `classify` is given, `rows = classify(db)` and one `lead` alert
-       per contact that just BECAME a lead (see `_alert_new_leads`).
+    5. when `classify` is given, `rows, replies = classify(db)` and one `lead`
+       alert per contact that just BECAME a lead (see `_alert_new_leads`);
+       `replies` counts the reply check's verdicts.
 
     With nothing stored yet this returns `{"skipped": "no_history"}`: the
     first backfill is a manual `messages_sync.py` run, not a job's. Under
@@ -341,10 +342,11 @@ def _sync(db, client, now, *, dry_run, classify, beat=None) -> dict:
 
     classified = new_leads = 0
     staged: list[dict] = []
+    replies = None
     if classify is not None:
         if beat is not None:
             beat("staging new replies")
-        rows = classify(db)
+        rows, replies = classify(db)
         classified = len(rows)
         new_leads = _alert_new_leads(db, rows, now)
         staged = [{key: row.get(key) for key in ("doc_id", "previous_stage", "stage", "reason")} for row in rows[:50]]
@@ -360,6 +362,7 @@ def _sync(db, client, now, *, dry_run, classify, beat=None) -> dict:
         "classified": classified,
         "new_leads": new_leads,
         "staged": staged,
+        "replies_checked": replies,
     }
 
 
@@ -488,29 +491,40 @@ def _alert_new_leads(db, rows, now) -> int:
 CLASSIFY_LIMIT = 50
 
 
-def default_classify(db) -> list[dict]:
+def classify_and_check(db, **options):
+    """`pipeline.run_pipeline` with `options`, then the reply check
+    (`reply_check.check_replies`) on what it read: `(run, counts)`. One new
+    Gemini client for both, because its async pool binds to the loop it first
+    runs on. `asyncio.run` needs a thread with no running event loop."""
+    import pipeline
+
+    from linkedinmcp import clients, reply_check
+
+    async def both():
+        client = clients.gemini_client()
+        run = await pipeline.run_pipeline(db, client, **options)
+        forced = frozenset(options.get("contacts") or ()) if options.get("force") else frozenset()
+        return run, await reply_check.check_replies(db, client, run, force=forced)
+
+    return asyncio.run(both())
+
+
+def default_classify(db) -> tuple[list[dict], dict[str, int]]:
     """Classify every contact whose newest inbound message is not yet
     classified -- at most `CLASSIFY_LIMIT` of them, newest conversations
-    first -- and return the pipeline's rows.
+    first -- then check who waits for an answer. Returns the pipeline's rows
+    and the check's counts.
 
     `pipeline.run_pipeline` keys each contact on its newest inbound message,
     so a contact already classified on that message costs no Gemini call.
-    The cap (ruling P5-4) bounds the Gemini calls of one sync: a backlog --
+    The cap (ruling P5-4) bounds the stages of one sync: a backlog --
     after a classification notebook erased stages, say -- is worked through
-    over several syncs, 50 at a time. The rows carry a full `transcript`;
-    `sync` reads five fields from each and copies nothing else.
-
-    `asyncio.run` needs a thread with no running event loop -- a sync `def`
-    endpoint (run in a worker thread) or the CLI, never an `async def`
-    endpoint. A new Gemini client per call, because its async pool binds to
-    the loop it first runs on (`clients.gemini_client`).
+    over several syncs, 50 at a time. The reply check has no cap. The rows carry
+    a full `transcript`; `sync` reads five fields from each and copies nothing
+    else.
     """
-    import pipeline
-
-    from linkedinmcp import clients
-
-    run = asyncio.run(pipeline.run_pipeline(db, clients.gemini_client(), limit=CLASSIFY_LIMIT))
-    return run.rows
+    run, replies = classify_and_check(db, limit=CLASSIFY_LIMIT)
+    return run.rows, replies
 
 
 # =============================================================================
