@@ -427,3 +427,16 @@ def test_document_settings_have_the_design_defaults_and_take_a_comma_list(monkey
 
     _env(monkeypatch, OUTREACH_DOCUMENT_BOT_AGENTS="Foo, Bar")
     assert OutreachSettings.from_env(env_file=None).document_bot_agents == ["Foo", "Bar"]
+
+
+def test_document_bot_networks_take_a_comma_list_and_a_wrong_one_stops_the_start(monkeypatch):
+    _env(monkeypatch, OUTREACH_DOCUMENT_BOT_NETWORKS="192.0.2.0/24, 2001:db8::/32")
+    networks = OutreachSettings.from_env(env_file=None).document_bot_networks
+    assert [str(network) for network in networks] == ["192.0.2.0/24", "2001:db8::/32"]
+
+    _env(monkeypatch, OUTREACH_DOCUMENT_BOT_NETWORKS="")
+    assert OutreachSettings.from_env(env_file=None).document_bot_networks == []
+
+    _env(monkeypatch, OUTREACH_DOCUMENT_BOT_NETWORKS="192.0.2.0/99")
+    with pytest.raises(ConfigError, match="document_bot_networks"):
+        OutreachSettings.from_env(env_file=None)

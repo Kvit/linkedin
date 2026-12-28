@@ -17,6 +17,7 @@ import secrets
 import string
 from collections.abc import Iterator
 from datetime import datetime
+from ipaddress import ip_address
 from pathlib import Path, PurePosixPath
 from string import Template
 
@@ -287,9 +288,19 @@ def totals(found: list[dict]) -> dict[str, dict]:
     return result
 
 
-def classify_request(method: str, user_agent: str, accept_language: str | None, bot_agents: list[str]) -> str:
-    """`bot` for HEAD, a listed User-Agent or no Accept-Language; else `person`."""
-    if method.upper() == "HEAD" or not (accept_language or "").strip():
+def _in_networks(ip: str, networks: list) -> bool:
+    try:
+        address = ip_address(ip)
+    except ValueError:  # the header comes from anyone
+        return False
+    return any(address in network for network in networks)
+
+
+def classify_request(
+    method: str, user_agent: str, accept_language: str | None, ip: str, bot_agents: list[str], bot_networks: list,
+) -> str:
+    """`bot` for HEAD, a listed User-Agent or network, or no Accept-Language; else `person`."""
+    if method.upper() == "HEAD" or not (accept_language or "").strip() or _in_networks(ip, bot_networks):
         return BOT
     agent = (user_agent or "").lower()
     return BOT if any(entry.lower() in agent for entry in bot_agents if entry) else PERSON
@@ -304,8 +315,10 @@ def record_request(
     as the link's last counted open, `document_reopen_seconds` old or newer.
     The counters come from `link` as the caller read it: no transaction.
     """
-    kind = classify_request(method, user_agent, accept_language, settings.document_bot_agents)
     ip = (ip or "")[:64]  # the headers come from anyone: cut what is stored
+    kind = classify_request(
+        method, user_agent, accept_language, ip, settings.document_bot_agents, settings.document_bot_networks
+    )
     last = link.get("last_open_at")
     # shortcut: only the last reader is remembered, so A, B, A inside the window counts A twice;
     # keep the window's readers on the link if that shows up.

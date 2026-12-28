@@ -973,6 +973,7 @@ All optional. The default applies unless you set the variable in `Python/.env`.
 | `OUTREACH_DOCUMENTS_PREFIX` | `marketing/` | The folder in it. Must end with `/`. Its files are listed again on every call; nothing is cached. |
 | `OUTREACH_DOCUMENT_LINK_BASE` | `https://info.paypredict.net/d/` | What a document link starts with; the link's id follows. |
 | `OUTREACH_DOCUMENT_BOT_AGENTS` | `bot,crawler,spider,preview,facebookexternalhit,curl,wget,python,go-http-client,okhttp,java` | A request whose User-Agent contains one of these (any case) is stored but not counted as an open. So is a `HEAD` request, and one without `Accept-Language`. |
+| `OUTREACH_DOCUMENT_BOT_NETWORKS` | `9.169.0.0/16,57.152.0.0/14,72.152.0.0/14,74.176.0.0/14,135.232.0.0/14` | A request from one of these networks is stored but not counted as an open. The default is the part of Microsoft's cloud that opened the link of 93 of 94 LinkedIn messages with an ordinary browser's User-Agent (measured 2026-12-28). A reader whose company sends its web traffic through these networks is not counted either. Empty counts them. |
 | `OUTREACH_DOCUMENT_REOPEN_SECONDS` | `60` | A person's request from the same address this soon after the link's last counted open is a reload, not a new open. |
 | `OUTREACH_TARGET_INDUSTRIES` | `RCM,Pathology,Medical Lab,Physician Practice` | Industries eligible for an intro. |
 | `OUTREACH_TEMPLATES_DIR` | `templates` | Where message templates (`intro.md`) are read from, relative to the working directory. |

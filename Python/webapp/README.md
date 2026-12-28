@@ -90,9 +90,11 @@ the outreach service (`GET /d/{token}`, no sign-in): it sends the file itself,
 so the recipient's browser never gets a `storage.googleapis.com` address. An
 **open** is a request by a person. A `HEAD` request, a request whose
 User-Agent names a scanner or a link preview (`OUTREACH_DOCUMENT_BOT_AGENTS`),
+a request from a listed part of Microsoft's cloud (`OUTREACH_DOCUMENT_BOT_NETWORKS`:
+it opens the links in LinkedIn messages by itself),
 and a request without `Accept-Language` are stored as bot requests and not
 counted; a reload from the same address within 60 seconds is not a second open. A scanner that
-presents itself as a browser is counted: the stored requests under each link
+presents itself as a browser from any other network is counted: the stored requests under each link
 show the user agent and the time. Links and requests are in the Firestore
 collections `document_links` and `document_requests`. Listing needs
 `roles/storage.objectViewer` on the bucket for the service account; without

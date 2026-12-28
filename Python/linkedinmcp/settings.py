@@ -41,12 +41,13 @@ baffling to chase down.
 """
 
 import os
+from ipaddress import ip_network
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, IPvAnyNetwork, SecretStr, field_validator, model_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
 
 from lib.config import BaseConfig, ConfigError, split_list
@@ -141,6 +142,19 @@ class OutreachSettings(BaseConfig):
         ]
     )
 
+    #: A request from one of these networks is an automatic check, stored but
+    #: not counted as an open. The default is the part of Microsoft's cloud
+    #: that opened the link of 93 of 94 LinkedIn messages with an ordinary
+    #: browser's User-Agent (measured 2026-12-28). A reader whose company
+    #: sends its web traffic through these networks is not counted either.
+    document_bot_networks: Annotated[list[IPvAnyNetwork], NoDecode] = Field(
+        default_factory=lambda: [
+            ip_network(network) for network in (
+                "9.169.0.0/16", "57.152.0.0/14", "72.152.0.0/14", "74.176.0.0/14", "135.232.0.0/14",
+            )
+        ]
+    )
+
     #: A person's request from the same address this soon after the link's
     #: last counted open is a reload, not a new open.
     document_reopen_seconds: int = Field(default=60, ge=0)
@@ -197,7 +211,9 @@ class OutreachSettings(BaseConfig):
     jobs_queue: str = "linkedin-jobs"
     jobs_location: str = "us-central1"
 
-    @field_validator("allowed_link_domains", "target_industries", "document_bot_agents", mode="before")
+    @field_validator(
+        "allowed_link_domains", "target_industries", "document_bot_agents", "document_bot_networks", mode="before"
+    )
     @classmethod
     def _split_csv(cls, value: Any) -> Any:
         """Accept `a.com, b.com` from the environment as well as a real list.

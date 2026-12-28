@@ -124,7 +124,9 @@ BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/1
     ("GET", BROWSER, None, "bot"),
 ])
 def test_classify_request(method, user_agent, accept_language, kind):
-    assert documents.classify_request(method, user_agent, accept_language, SETTINGS.document_bot_agents) == kind
+    assert documents.classify_request(
+        method, user_agent, accept_language, "203.0.113.7", SETTINGS.document_bot_agents, SETTINGS.document_bot_networks
+    ) == kind
 
 
 def test_record_request_counts_a_person_once_per_60_seconds_and_never_a_bot():
@@ -149,6 +151,26 @@ def test_record_request_counts_a_person_once_per_60_seconds_and_never_a_bot():
     assert documents.totals(documents.links(db, SETTINGS)) == {
         "Recovr_One_Pager.pdf": {"opens": 2, "links": 1, "last_open_at": NOW + timedelta(seconds=100)}
     }
+
+
+@pytest.mark.parametrize("ip, kind", [
+    ("72.152.0.1", "bot"), ("72.155.255.254", "bot"), ("9.169.10.20", "bot"), ("135.232.1.1", "bot"),
+    ("74.179.1.1", "bot"), ("57.155.1.1", "bot"),
+    ("72.151.255.255", "person"), ("72.156.0.0", "person"),  # next to a listed network
+    ("2001:db8::1", "person"), ("", "person"), ("unknown", "person"),
+])
+def test_a_browser_request_from_microsofts_cloud_is_stored_as_a_bot_and_not_counted(ip, kind):
+    db = FakeFirestore()
+    link = documents.create_link(db, SETTINGS, "Recovr_One_Pager.pdf", label="x", created_by="mcp", now=NOW)
+
+    row = documents.record_request(
+        db, SETTINGS, link, method="GET", user_agent=BROWSER, ip=ip, accept_language="en-US,en;q=0.9", now=NOW,
+    )
+
+    assert (row["kind"], row["counted"]) == (kind, kind == "person")
+    stored = documents.get_link(db, SETTINGS, link["id"])
+    assert (stored["opens"], stored["bot_requests"]) == ((1, 0) if kind == "person" else (0, 1))
+    assert documents.requests_for(db, SETTINGS, "Recovr_One_Pager.pdf")[link["id"]] == [row]
 
 
 # --- the page a recipient sees for a link that does not work -------------------
