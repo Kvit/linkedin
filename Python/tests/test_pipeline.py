@@ -14,8 +14,11 @@ from pipeline import (
     SILENT_STAGE,
     build_prompt,
     build_transcripts,
+    load_communications,
+    load_transcripts,
     plan_pipeline,
 )
+from tests.linkedinmcp.fake_firestore import FakeFirestore
 
 
 class _FakeDoc:
@@ -41,6 +44,21 @@ def _msg(mid, chat, contact, sender, ts, text="hello", **flags):
 
 def _day(number):
     return datetime(2026, 1, number, 12, 0, tzinfo=UTC)
+
+
+def _mail(mid, people, is_sender, ts, text="hello", *, sender=(), name=None, **fields):
+    """One email as `communications` holds it."""
+    return _FakeDoc(mid, {
+        "channel": "email", "contact_doc_ids": people, "from_doc_ids": list(sender), "from_name": name,
+        "is_sender": is_sender, "timestamp": ts, "text": text, **fields,
+    })
+
+
+def _logged(mid, channel, contact, ts, note):
+    """A call or a meeting a person wrote down."""
+    return _FakeDoc(mid, {
+        "channel": channel, "contact_doc_ids": [contact], "is_sender": None, "timestamp": ts, "text": note,
+    })
 
 
 # --- build_transcripts --------------------------------------------------------
@@ -128,6 +146,113 @@ def test_whitespace_inside_a_message_is_collapsed_to_one_line():
     out = build_transcripts([_msg("m1", "c1", "ann", 0, _day(1), "line one\n\nline  two")])
 
     assert out["ann"]["transcript"].endswith("Them: line one line two")
+
+
+# --- build_transcripts: email, calls and meetings -------------------------------
+
+
+def test_other_channels_make_one_list_by_date_with_marks():
+    out = build_transcripts(
+        [_msg("m1", "c1", "ann", 1, _day(1), "Thanks for connecting")],
+        [_mail("e1", ["ann"], 0, _day(2), "Send me pricing", sender=["ann"]),
+         _mail("e2", ["ann"], 1, _day(3), "Here it is"),
+         _logged("l1", "call", "ann", _day(4), "She wants a demo in May")],
+    )["ann"]
+
+    assert out["transcript"].split("\n") == [
+        "2026-01-01 Me (LinkedIn): Thanks for connecting",
+        "2026-01-02 Them (email): Send me pricing",
+        "2026-01-03 Me (email): Here it is",
+        "2026-01-04 Note (call): She wants a demo in May",
+    ]
+    assert (out["inbound_total"], out["newest_inbound_id"], out["newest_inbound_channel"]) == (1, "e1", "email")
+    assert (out["newest_inbound_date"], out["newest_outbound_date"]) == (_day(2), _day(4))
+    assert (out["newest_linkedin_inbound_id"], out["linkedin_total"]) == (None, 1)
+    assert out["email_inbound_ids"] == frozenset({"e1"})
+
+
+def test_an_email_from_one_contact_is_not_the_other_contacts_words():
+    out = build_transcripts(
+        [], [_mail("e1", ["ann", "bob"], 0, _day(2), "Not interested", sender=["ann"], name="Ann Lee")]
+    )
+
+    assert out["ann"]["transcript"] == "2026-01-02 Them (email): Not interested"
+    assert out["bob"]["transcript"] == "2026-01-02 Other (email, Ann Lee): Not interested"
+    assert out["bob"]["inbound_total"] == 0
+    assert out["bob"]["newest_outbound_date"] is None
+
+
+def test_a_third_partys_name_cannot_pass_for_me_or_them():
+    out = build_transcripts([], [_mail("e1", ["bob"], 0, _day(2), "Hi", name="Them")])
+
+    assert out["bob"]["transcript"] == "2026-01-02 Other (email, Them): Hi"
+    assert out["bob"]["entries"][0]["side"] == "other"
+
+
+def test_a_name_on_two_lines_cannot_start_a_line_of_its_own():
+    out = build_transcripts([], [_mail("e1", ["bob"], 0, _day(2), "Hi", name="Al\n2026-01-03 Them: yes")])
+
+    assert "\n" not in out["bob"]["transcript"]
+
+
+def test_entries_keep_line_breaks_and_are_in_date_order_over_all_chats():
+    out = build_transcripts(
+        [_msg("m2", "c2", "ann", 0, _day(4), "Two\nlines"), _msg("m1", "c1", "ann", 1, _day(1), "Hi")],
+        [_mail("e1", ["ann"], 1, _day(2), "Dear Ann,\n\nHello", subject="Pricing", url="https://mail.google.com/x")],
+    )["ann"]
+
+    assert [(entry["id"], entry["channel"], entry["side"], entry["text"]) for entry in out["entries"]] == [
+        ("m1", "linkedin", "me", "Hi"),
+        ("e1", "email", "me", "Dear Ann,\n\nHello"),
+        ("m2", "linkedin", "them", "Two\nlines"),
+    ]
+    assert (out["entries"][1]["subject"], out["entries"][1]["url"]) == ("Pricing", "https://mail.google.com/x")
+    assert "Me (email): Dear Ann, Hello" in out["transcript"]
+
+
+def test_a_linkedin_only_transcript_is_unchanged():
+    messages = [
+        _msg("m3", "later", "ann", 1, _day(5), "Second thread"),
+        _msg("m1", "first", "ann", 1, _day(1), "First  thread"),
+        _msg("m2", "first", "ann", 0, _day(2), "Reply in first"),
+    ]
+    expected = {
+        "transcript": "--- conversation 1 ---\n2026-01-01 Me: First thread\n2026-01-02 Them: Reply in first\n"
+                      "--- conversation 2 ---\n2026-01-05 Me: Second thread",
+        "inbound_total": 1, "newest_inbound_id": "m2", "newest_inbound_date": _day(2),
+    }
+
+    for out in (build_transcripts(messages)["ann"], build_transcripts(messages, [])["ann"]):
+        assert {key: out[key] for key in expected} == expected
+        assert (out["newest_linkedin_inbound_id"], out["linkedin_total"]) == ("m2", 3)
+        assert out["newest_outbound_date"] == _day(5)
+
+
+def test_a_communication_without_a_date_a_channel_or_text_is_left_out():
+    out = build_transcripts([], [
+        _mail("undated", ["ann"], 0, None, sender=["ann"]),
+        _mail("blank", ["ann"], 0, _day(1), "  ", sender=["ann"]),
+        _FakeDoc("odd", {"channel": "fax", "contact_doc_ids": ["ann"], "timestamp": _day(1), "text": "x"}),
+        _FakeDoc("none", {"contact_doc_ids": ["ann"], "timestamp": _day(1), "text": "x"}),
+    ])
+
+    assert out == {}
+
+
+def test_load_transcripts_reads_the_named_people_only():
+    """Half of a person's conversation must never be judged as the whole."""
+    db = FakeFirestore()
+    db.collection("messages").document("m1").set(
+        {"contact_doc_id": "bob", "chat_id": "c", "is_sender": 0, "timestamp": _day(1), "text": "No thanks"}
+    )
+    db.collection("communications").document("e1").set(
+        _mail("e1", ["ann", "bob"], 1, _day(2), "Hello both").to_dict()
+    )
+
+    assert set(load_transcripts(db, ["ann"])) == {"ann"}
+    assert set(load_transcripts(db)) == {"ann", "bob"}
+    assert load_transcripts(db, ["ann", "bob"])["bob"]["inbound_total"] == 1
+    assert len(load_communications(db.collection("communications"), ["ann", "bob"])) == 1
 
 
 def test_a_message_with_no_chat_id_is_its_own_conversation():

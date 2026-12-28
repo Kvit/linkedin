@@ -719,6 +719,38 @@ def test_get_conversation_truncates_to_the_last_max_chars_keeping_the_newest():
     assert clipped["transcript"].endswith("b" * 50)
 
 
+def seed_mail(db, mail_id, people, *, is_sender=0, sender=(), text="hello", at=NOW, **fields):
+    """One stored email, as `emails.store` writes it."""
+    db.collection("communications").document(mail_id).set({
+        "channel": "email", "contact_doc_ids": list(people), "from_doc_ids": list(sender), "from_name": None,
+        "is_sender": is_sender, "timestamp": at, "text": text, **fields,
+    })
+
+
+def test_an_email_contact_has_a_conversation_and_no_chat_ids():
+    db = FakeFirestore()
+    seed_mail(db, "mail.1", ["email.deb-00000"], sender=["email.deb-00000"], chat_id="thread-1")
+
+    conversation = contacts.get_conversation(db, "email.deb-00000")
+
+    assert conversation["transcript"] == "2026-09-10 Them (email): hello"
+    assert conversation["chat_ids"] == []
+    assert (conversation["message_count"], conversation["inbound_total"]) == (1, 1)
+
+
+def test_get_conversation_counts_each_channel():
+    db = FakeFirestore()
+    seed_message(db, "m1", contact_doc_id="a", chat_id="c", is_sender=0, timestamp=NOW, text="hi")
+    seed_mail(db, "mail.1", ["a"], is_sender=1)
+    seed_mail(db, "mail.2", ["a"], sender=["a"])
+
+    conversation = contacts.get_conversation(db, "a")
+
+    assert conversation["channels"] == {"linkedin": 1, "email": 2}
+    assert "entries" not in conversation
+    assert len(contacts.conversation(db, "a")["entries"]) == 3
+
+
 # --- list_contacts(opened_document=...): who opened a document -------------------
 
 

@@ -106,7 +106,65 @@ Return JSON with exactly the keys stage and reason. reason is one sentence in En
 # --- pure ---------------------------------------------------------------------
 
 
-def build_transcripts(documents) -> dict[str, dict]:
+#: The channels of a conversation, as `build_transcripts` writes them.
+CHANNELS = {"linkedin": "LinkedIn", "email": "email", "call": "call", "meeting": "meeting"}
+
+
+def _message_entry(document, body: dict) -> dict | None:
+    """One LinkedIn message as an entry, or `None` when it is left out."""
+    text = (body.get("text") or "").strip()
+    is_sender = body.get("is_sender")
+    if (
+        not body.get("contact_doc_id")
+        or body.get("timestamp") is None
+        or is_sender not in (0, 1)
+        or body.get("is_event") == 1
+        or body.get("deleted") == 1
+        or not text
+    ):
+        return None
+    return {
+        "id": document.id, "timestamp": body["timestamp"], "channel": "linkedin",
+        "side": "me" if is_sender == 1 else "them", "who": None, "subject": None, "url": None, "text": text,
+    }
+
+
+def _communication_entry(document, body: dict, contact: str) -> dict | None:
+    """One email, call or meeting as `contact`'s entry, or `None` when it is
+    left out. Who wrote an email is decided for each person in it: what Ann
+    writes with Bob in copy is "them" for Ann and "other" for Bob."""
+    text = (body.get("text") or "").strip()
+    channel = body.get("channel")
+    if channel not in CHANNELS or channel == "linkedin" or body.get("timestamp") is None or not text:
+        return None
+    if channel != "email":
+        side = "note"
+    elif body.get("is_sender") == 1:
+        side = "me"
+    else:
+        side = "them" if contact in (body.get("from_doc_ids") or []) else "other"
+    return {
+        "id": document.id, "timestamp": body["timestamp"], "channel": channel, "side": side,
+        "who": " ".join((body.get("from_name") or "").split()) or None if side == "other" else None,
+        "subject": body.get("subject") or None, "url": body.get("url") or None, "text": text,
+    }
+
+
+def _line(entry: dict, *, marked: bool) -> str:
+    """One transcript line; `marked` names the channel."""
+    who = {"me": "Me", "them": "Them", "other": "Other", "note": "Note"}[entry["side"]]
+    if marked:
+        name = f", {entry['who']}" if entry["who"] else ""
+        who = f"{who} ({CHANNELS[entry['channel']]}{name})"
+    return f"{entry['timestamp']:%Y-%m-%d} {who}: {' '.join(entry['text'].split())}"
+
+
+def _place(entry: dict) -> tuple:
+    """Oldest first, the id breaking a tie so the text is the same on every run."""
+    return entry["timestamp"], entry["id"]
+
+
+def build_transcripts(documents, communications=()) -> dict[str, dict]:
     """Per-contact conversation text and newest inbound message, keyed by contact id.
 
     The newest *inbound* message is the incremental key, not the newest message:
@@ -121,56 +179,73 @@ def build_transcripts(documents) -> dict[str, dict]:
             timestamp, text, is_event and deleted. A message is left out when it
             has no contact, no timestamp, an ``is_sender`` other than 0 or 1,
             ``is_event == 1``, ``deleted == 1`` or no text.
+        communications: Streamed `communications` documents: emails, calls and
+            meetings. One without a timestamp, a known channel or text is left out.
 
     Returns:
-        dict[str, dict]: ``contact_doc_id`` to ``transcript``, ``inbound_total``,
-        ``newest_inbound_id`` and ``newest_inbound_date``. The last two are None
-        for a contact who has never written to us. A contact with no readable
-        message at all is absent.
+        dict[str, dict]: contact id to
+
+        - ``transcript``. LinkedIn messages alone: one section per chat. With
+          another channel: one list by date, each line marked with its channel.
+        - ``inbound_total``, ``newest_inbound_id``, ``newest_inbound_date``,
+          ``newest_inbound_channel``: what the contact wrote, on any channel;
+          the last three are None when they never wrote.
+        - ``newest_outbound_date``: our newest message, call or meeting.
+        - ``entries``, oldest first: ``id``, ``timestamp``, ``channel``,
+          ``side`` (``me``, ``them``, ``other``, ``note``), ``who`` (the sender's
+          name for ``other``), ``subject``, ``url``, ``text`` with its line breaks.
+        - ``linkedin_total``, ``newest_linkedin_inbound_id``, ``email_inbound_ids``.
+
+        A contact with nothing readable at all is absent.
     """
-    chats: dict[str, dict[str, list]] = {}
+    entries: dict[str, list[dict]] = {}
+    chats: dict[str, dict[str, list[dict]]] = {}
     for document in documents:
         body = document.to_dict() or {}
-        contact = body.get("contact_doc_id")
-        timestamp = body.get("timestamp")
-        is_sender = body.get("is_sender")
-        text = " ".join((body.get("text") or "").split())
-        if (
-            not contact
-            or timestamp is None
-            or is_sender not in (0, 1)
-            or body.get("is_event") == 1
-            or body.get("deleted") == 1
-            or not text
-        ):
+        entry = _message_entry(document, body)
+        if entry is None:
             continue
+        contact = body["contact_doc_id"]
+        entries.setdefault(contact, []).append(entry)
         # A message with no chat is its own conversation -- the same rule as
         # `contact_message_stats`, for the same reason.
-        chat = body.get("chat_id") or document.id
-        chats.setdefault(contact, {}).setdefault(chat, []).append(
-            (timestamp, document.id, is_sender, text)
-        )
+        chats.setdefault(contact, {}).setdefault(body.get("chat_id") or document.id, []).append(entry)
+    for document in communications:
+        body = document.to_dict() or {}
+        for contact in body.get("contact_doc_ids") or []:
+            entry = _communication_entry(document, body, contact)
+            if entry is not None:
+                entries.setdefault(contact, []).append(entry)
 
     result: dict[str, dict] = {}
-    for contact, by_chat in chats.items():
-        # Conversations in the order they started, messages oldest first, the
-        # id breaking a timestamp tie so the text is identical on every run.
-        ordered = sorted(by_chat.values(), key=lambda lines: min(line[:2] for line in lines))
-        sections: list[str] = []
-        inbound: list[tuple] = []
-        for number, lines in enumerate(ordered, 1):
-            sections.append(f"--- conversation {number} ---")
-            for timestamp, message_id, is_sender, text in sorted(lines, key=lambda line: line[:2]):
-                who = "Me" if is_sender == 1 else "Them"
-                sections.append(f"{timestamp:%Y-%m-%d} {who}: {text}")
-                if is_sender == 0:
-                    inbound.append((timestamp, message_id))
-        newest = max(inbound) if inbound else (None, None)
+    for contact, listed in entries.items():
+        listed.sort(key=_place)
+        linkedin = [entry for entry in listed if entry["channel"] == "linkedin"]
+        if len(linkedin) == len(listed):
+            # Conversations in the order they started, messages oldest first.
+            sections: list[str] = []
+            ordered = sorted(chats[contact].values(), key=lambda chat: min(map(_place, chat)))
+            for number, chat in enumerate(ordered, 1):
+                sections.append(f"--- conversation {number} ---")
+                sections.extend(_line(entry, marked=False) for entry in sorted(chat, key=_place))
+        else:
+            sections = [_line(entry, marked=True) for entry in listed]
+        inbound = [entry for entry in listed if entry["side"] == "them"]
+        ours = [entry for entry in listed if entry["side"] in ("me", "note")]
+        newest = inbound[-1] if inbound else {}
         result[contact] = {
             "transcript": "\n".join(sections),
             "inbound_total": len(inbound),
-            "newest_inbound_id": newest[1],
-            "newest_inbound_date": newest[0],
+            "newest_inbound_id": newest.get("id"),
+            "newest_inbound_date": newest.get("timestamp"),
+            "newest_inbound_channel": newest.get("channel"),
+            "newest_outbound_date": ours[-1]["timestamp"] if ours else None,
+            "newest_linkedin_inbound_id": next(
+                (entry["id"] for entry in reversed(inbound) if entry["channel"] == "linkedin"), None
+            ),
+            "email_inbound_ids": frozenset(entry["id"] for entry in inbound if entry["channel"] == "email"),
+            "linkedin_total": len(linkedin),
+            "entries": listed,
         }
     return result
 
@@ -353,6 +428,8 @@ async def classify_conversation(
 # --- Firestore ----------------------------------------------------------------
 
 MESSAGES_COLLECTION = "messages"
+#: Everything that is not a LinkedIn message: emails, calls and meetings.
+COMMUNICATIONS_COLLECTION = "communications"
 ANALYSIS_COLLECTION = "analysis"
 
 #: Firestore commits at most 500 operations per batch; one chunk is one round
@@ -360,6 +437,9 @@ ANALYSIS_COLLECTION = "analysis"
 PAGE_SIZE = 250
 
 #: `select()` leaves absent fields out of `to_dict()`, so every read is `.get()`.
+COMMUNICATION_FIELDS = [
+    "channel", "contact_doc_ids", "from_doc_ids", "from_name", "is_sender", "timestamp", "subject", "text", "url",
+]
 MESSAGE_FIELDS = ["chat_id", "contact_doc_id", "is_sender", "timestamp", "text", "is_event", "deleted"]
 ANALYSIS_FIELDS = ["summary", "profileUrl", "pipeline_stage", "pipeline_message_id", "hand_set", *ON_FILE_FIELDS]
 
@@ -383,6 +463,33 @@ def load_messages(messages_ref, contacts=None) -> list:
             query.where(filter=FieldFilter("contact_doc_id", "==", contact)).stream()
         )
     return documents
+
+
+def load_communications(communications_ref, contacts=None) -> list:
+    """Emails, calls and meetings, projected to what `build_transcripts`
+    reads: all of them, or those of the named contacts, each once."""
+    query = communications_ref.select(COMMUNICATION_FIELDS)
+    if contacts is None:
+        return list(query.stream())
+    found: dict = {}
+    for contact in contacts:
+        for document in query.where(filter=FieldFilter("contact_doc_ids", "array_contains", contact)).stream():
+            found[document.id] = document
+    return list(found.values())
+
+
+def load_transcripts(db, contacts=None) -> dict[str, dict]:
+    """`build_transcripts` over both collections, for every contact or for the
+    named ones only. An email shared with somebody else brings that person
+    along with one email of theirs, so anyone not named is dropped."""
+    transcripts = build_transcripts(
+        load_messages(db.collection(MESSAGES_COLLECTION), contacts),
+        load_communications(db.collection(COMMUNICATIONS_COLLECTION), contacts),
+    )
+    if contacts is None:
+        return transcripts
+    named = set(contacts)
+    return {contact: entry for contact, entry in transcripts.items() if contact in named}
 
 
 def load_contacts(db, analysis_ref, contacts) -> dict[str, dict]:

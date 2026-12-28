@@ -28,6 +28,7 @@ even though neither is actually heavy on its own.
 """
 
 import itertools
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -578,49 +579,44 @@ def get_contact(db, settings, doc_id: str, *, full: bool = False) -> dict | None
     return row
 
 
-def get_conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
-    """The contact's whole message history as one transcript, or `None`
-    when they have no readable message (`pipeline.build_transcripts`
-    excludes undated messages, ones with a bad `is_sender`, events,
-    deletions and blank text -- see its own docstring).
+def conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
+    """The contact's whole history on every channel, or `None` when there is
+    nothing readable (`pipeline.build_transcripts` says what is left out).
 
-    `transcript` is `build_transcripts`' text, cut to its LAST `max_chars`
-    characters (oldest-first text, so the tail is the newest messages) with
-    `truncated = True` when that cut anything. `message_count` is the total
-    stored `messages` documents for this contact -- the same set
-    `pipeline.load_messages` loaded, not narrowed to only the ones that made
-    it into the transcript, matching how `chat_ids` (the distinct, sorted
-    `chat_id`s) is also read from that raw set rather than re-derived from
-    the transcript text. `newest_inbound_date` is ISO UTC, unconverted --
-    the one date in this module NOT shown in `settings.tz` (this function
-    takes no `settings` at all).
+    `transcript` is cut to its LAST `max_chars` characters, so the newest
+    stays, with `truncated = True` when that cut anything. `message_count`
+    counts the stored documents, readable or not; `channels` counts the
+    readable entries of each channel. `chat_ids` are the LinkedIn chats, sorted.
+    `newest_inbound_date` is ISO UTC: the one date in this module not shown
+    in `settings.tz`. `entries` is never cut.
     """
     import pipeline
 
-    messages_ref = db.collection(pipeline.MESSAGES_COLLECTION)
-    documents = pipeline.load_messages(messages_ref, [doc_id])
-    transcripts = pipeline.build_transcripts(documents)
-    entry = transcripts.get(doc_id)
+    messages = pipeline.load_messages(db.collection(pipeline.MESSAGES_COLLECTION), [doc_id])
+    others = pipeline.load_communications(db.collection(pipeline.COMMUNICATIONS_COLLECTION), [doc_id])
+    entry = pipeline.build_transcripts(messages, others).get(doc_id)
     if entry is None:
         return None
-
-    transcript = entry["transcript"]
-    truncated = len(transcript) > max_chars
-    if truncated:
-        transcript = transcript[-max_chars:]
-
-    bodies = [document.to_dict() or {} for document in documents]
-    chat_ids = sorted({body["chat_id"] for body in bodies if body.get("chat_id")})
-
+    bodies = [document.to_dict() or {} for document in messages]
     return {
         "doc_id": doc_id,
-        "transcript": transcript,
-        "truncated": truncated,
-        "message_count": len(documents),
+        "transcript": entry["transcript"][-max_chars:],
+        "truncated": len(entry["transcript"]) > max_chars,
+        "message_count": len(messages) + len(others),
         "inbound_total": entry["inbound_total"],
         "newest_inbound_date": _iso_utc(entry["newest_inbound_date"]),
-        "chat_ids": chat_ids,
+        "chat_ids": sorted({body["chat_id"] for body in bodies if body.get("chat_id")}),
+        "channels": dict(Counter(item["channel"] for item in entry["entries"])),
+        "entries": entry["entries"],
     }
+
+
+def get_conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
+    """`conversation` without its `entries`: what the MCP returns."""
+    found = conversation(db, doc_id, max_chars=max_chars)
+    if found is not None:
+        del found["entries"]
+    return found
 
 
 def _named(db, analysis: dict[str, dict]) -> dict[str, str | None]:
