@@ -24,8 +24,7 @@ from pydantic import AwareDatetime, BaseModel
 
 from lib.email_text import cut_quoted, unwrap
 from linkedinmcp import contacts, queue
-
-COMMUNICATIONS_COLLECTION = "communications"
+from linkedinmcp.contacts import COMMUNICATIONS_COLLECTION
 
 #: Writes in one Firestore batch, which takes 500 at most.
 _BATCH = 400

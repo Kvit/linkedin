@@ -899,6 +899,52 @@ def test_needs_touch_stays_the_linkedin_rule():
     assert [row["doc_id"] for row in contacts.list_contacts(db, SETTINGS, NOW, stage="prospect")] == [DEB]
 
 
+# --- calls and meetings ----------------------------------------------------------
+
+
+def log(db, doc_id="a", channel="call", day=date(2026, 9, 9), note="Wants a demo"):
+    return contacts.log_communication(db, doc_id, channel, day, note, created_by="ME", tz=SETTINGS.tz, now=NOW)
+
+
+def test_a_logged_call_is_in_the_conversation():
+    db = FakeFirestore()
+    seed_analysis(db, "a")
+
+    entry_id = log(db, note=" Wants a demo\nin May ")
+
+    assert re.fullmatch(r"log\.[0-9a-f]{32}", entry_id)
+    assert db.collection("communications").document(entry_id).get().to_dict() == {
+        "channel": "call", "contact_doc_ids": ["a"], "is_sender": None, "text": "Wants a demo\nin May",
+        "timestamp": datetime(2026, 9, 9, 6, 30, tzinfo=UTC), "created_by": "ME", "created_at": NOW,
+    }
+    assert contacts.get_conversation(db, "a")["transcript"] == "2026-09-09 Note (call): Wants a demo in May"
+    assert log(db, "ghost") is None
+
+
+@pytest.mark.parametrize(("bad", "field"), [
+    ({"channel": "email"}, "channel"), ({"day": date(2026, 9, 11)}, "date"), ({"note": " "}, "note"),
+])
+def test_a_bad_call_is_not_logged(bad, field):
+    db = FakeFirestore()
+    seed_analysis(db, "a")
+    with pytest.raises(ValueError, match=f"^{field}$"):
+        log(db, **bad)
+    assert list(db.collection("communications").stream()) == []
+
+
+def test_only_a_logged_entry_of_this_contact_can_be_removed():
+    db = FakeFirestore()
+    seed_analysis(db, "a")
+    seed_analysis(db, "b")
+    seed_mail(db, "mail.1", ["a"])
+    mine, theirs = log(db), log(db, "b")
+
+    assert [contacts.remove_logged(db, "a", entry_id) for entry_id in (theirs, "mail.1", "nothing", mine)] == [
+        False, False, False, True,
+    ]
+    assert {document.id for document in db.collection("communications").stream()} == {"mail.1", theirs}
+
+
 # --- list_contacts(opened_document=...): who opened a document -------------------
 
 

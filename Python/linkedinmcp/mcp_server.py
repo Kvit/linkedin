@@ -1677,10 +1677,14 @@ def update_contact(
     function: str | None = None,
     seniority: str | None = None,
     pipeline_stage: str | None = None,
+    next_step: str | None = None,
+    follow_up_on: str | None = None,
+    notes: str | None = None,
+    company: str | None = None,
 ) -> dict[str, Any]:
     """HUMAN-SIDE: call only at the direction of the person driving this
-    session. Set a contact's fields as the contacts webapp's dropdowns do;
-    pass only the ones to change.
+    session. Set a contact's fields as the contacts webapp does; pass only
+    the ones to change.
 
     - `handling`: `none` (lifts a hold), `exclude` or `manual`. A hold also
       cancels the contact's pending and approved queue items.
@@ -1688,11 +1692,16 @@ def update_contact(
       the classifiers' vocabulary, any case (a refusal lists them). Each is
       marked set by hand (`hand_set`), so the classifiers keep it; a stage
       holds until the contact writes again.
+    - `next_step`, `notes`, `company`: free text; `follow_up_on`: a date,
+      `YYYY-MM-DD`. `""` clears one. `notes` replaces the notes: read them with
+      `get_contact` first to add to them.
 
     Returns `{"ok": true, "updated": {field: value}, "cancelled": <items>}`.
     Refuses, writing nothing, with `{"ok": false, "reason": "invalid",
-    "field", "allowed"}` for a value outside the vocabulary or no field
-    given, and `{"ok": false, "reason": "not_found"}` for no such contact.
+    "field", "allowed"}` for a value outside the vocabulary, a bad date or no
+    field given; `{"ok": false, "reason": "in_tracker", "sheet_url"}` for the
+    step or the date of a person in the tracker, who is edited there; and
+    `{"ok": false, "reason": "not_found"}` for no such contact.
     """
     given = {
         "handling": handling, "industry": industry, "function": function, "seniority": seniority,
@@ -1707,14 +1716,120 @@ def update_contact(
         if match is None:
             return {"ok": False, "reason": "invalid", "field": name, "allowed": list(allowed[name])}
         values[name] = match
-    if not values:
-        return {"ok": False, "reason": "invalid", "field": None, "allowed": list(allowed)}
+    texts = {"next_step": next_step, "follow_up_on": follow_up_on, "notes": notes, "company": company}
+    details = {name: value for name, value in texts.items() if value is not None}
+    if not values and not details:
+        return {"ok": False, "reason": "invalid", "field": None, "allowed": [*allowed, *contacts.DETAIL_FIELDS]}
     if not _usable_id(doc_id):
         return {"ok": False, "reason": "not_found"}
-    written = contacts.update_fields(clients.firestore_client(), doc_id, values, clock.utcnow())
-    if written is None:
+    db = clients.firestore_client()
+    updated, cancelled = {}, 0
+    if details:
+        try:
+            changed = contacts.update_details(db, doc_id, details)
+        except contacts.InTracker as error:
+            return {
+                "ok": False, "reason": "in_tracker", "sheet_url": error.sheet_url,
+                "detail": "Their next step and date are edited in the tracker Sheet.",
+            }
+        except ValueError as error:
+            return _bad_field(error)
+        if changed is None:
+            return {"ok": False, "reason": "not_found"}
+        updated |= changed
+    if values:
+        written = contacts.update_fields(db, doc_id, values, clock.utcnow())
+        if written is None:
+            return {"ok": False, "reason": "not_found"}
+        updated |= {name: written["update"][name] for name in values}
+        cancelled = written["cancelled"]
+    return {"ok": True, "updated": updated, "cancelled": cancelled}
+
+
+#: What each field that is not free text must be, for a refusal.
+_FIELD_RULES = {
+    "follow_up_on": "A date, YYYY-MM-DD.", "date": "A date, YYYY-MM-DD, today or earlier.", "email": "One email address.",
+    "channel": f"One of {', '.join(contacts.LOGGED_CHANNELS)}.",
+}
+
+
+def _bad_field(error: ValueError) -> dict[str, Any]:
+    """The refusal for a `ValueError` that names a field."""
+    field = str(error)
+    allowed = contacts.field_values().get(field)
+    detail = _FIELD_RULES.get(field) or (f"One of {', '.join(allowed)}." if allowed else "It is empty.")
+    return {"ok": False, "reason": "invalid", "field": field, "detail": detail}
+
+
+def _vocabulary(values: dict[str, str | None]) -> dict[str, str]:
+    """`values` without the empty ones, each in the vocabulary's own spelling
+    when it has one; `contacts.check_fields` refuses the others."""
+    allowed = contacts.field_values()
+    return {
+        name: next((option for option in allowed[name] if option.lower() == value.strip().lower()), value)
+        for name, value in values.items() if value is not None
+    }
+
+
+@mcp.tool
+def add_person(
+    name: str, email: str, stage: str, company: str | None = None, industry: str | None = None,
+    function: str | None = None, seniority: str | None = None, next_step: str | None = None,
+    follow_up_on: str | None = None, notes: str | None = None,
+) -> dict[str, Any]:
+    """HUMAN-SIDE: call only at the direction of the person driving this
+    session. Add a contact who is not on LinkedIn, or whose LinkedIn profile
+    is not known. Check with `list_contacts` and with the user first that they
+    are not a LinkedIn contact already.
+
+    `stage`, `industry`, `function` and `seniority` take the values of
+    `update_contact` and count as set by hand; `follow_up_on` is `YYYY-MM-DD`.
+
+    Returns `{"ok": true, "doc_id"}`; the id starts with `email.`, and such a
+    contact cannot get a LinkedIn message. Refuses, creating nothing:
+    `address_taken` with the `doc_ids` who have the address, `invalid` with
+    the `field`.
+    """
+    details = {"next_step": next_step, "follow_up_on": follow_up_on, "notes": notes}
+    db = clients.firestore_client()
+    try:
+        chosen = _vocabulary({"industry": industry, "function": function, "seniority": seniority, "pipeline_stage": stage})
+        doc_id = contacts.add_person(
+            db, name=name, email=email, stage=chosen.pop("pipeline_stage"), company=company or "", classification=chosen,
+            details={field: value for field, value in details.items() if value is not None}, now=clock.utcnow(),
+        )
+    except contacts.AddressTaken as error:
+        return {"ok": False, "reason": "address_taken", "doc_ids": error.doc_ids}
+    except ValueError as error:
+        return _bad_field(error)
+    emails.retag(db, {contacts.clean_address(email)})
+    return {"ok": True, "doc_id": doc_id}
+
+
+@mcp.tool
+def log_communication(doc_id: str, channel: str, date: str, note: str) -> dict[str, Any]:
+    """HUMAN-SIDE: call only at the direction of the person driving this
+    session. Add a call or a meeting to a contact's conversation. `channel`
+    is `call` or `meeting`, `date` the day it took place (`YYYY-MM-DD`, today or
+    earlier), `note` what was said, in the user's words.
+
+    Returns `{"ok": true, "id"}`; `not_found` for no such contact, `invalid`
+    with the `field` otherwise. The contact page can remove it.
+    """
+    if not _usable_id(doc_id):
         return {"ok": False, "reason": "not_found"}
-    return {"ok": True, "updated": {name: written["update"][name] for name in values}, "cancelled": written["cancelled"]}
+    try:
+        day = datetime.strptime(contacts.clean_day(date) or "", "%Y-%m-%d").date()
+    except ValueError:
+        return _bad_field(ValueError("date"))
+    try:
+        entry_id = contacts.log_communication(
+            clients.firestore_client(), doc_id, channel.strip().lower(), day, note, created_by="mcp",
+            tz=cfg.get_settings().tz, now=clock.utcnow(),
+        )
+    except ValueError as error:
+        return _bad_field(error)
+    return {"ok": True, "id": entry_id} if entry_id else {"ok": False, "reason": "not_found"}
 
 
 @mcp.tool

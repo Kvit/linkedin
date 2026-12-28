@@ -196,6 +196,7 @@ AGENT_WRITE_TOOLS = frozenset({
 HUMAN_TOOLS = frozenset({
     "answer_decision", "approve_queued", "reject_queued", "pause", "resume",
     "clear_writes_block", "set_require_approval", "clear_handling", "update_contact", "read_tracker",
+    "add_person", "log_communication",
 })
 
 #: The process steps (MCP v2, and `send_messages` since 2026-09-14): each
@@ -207,20 +208,21 @@ PROCESS_TOOLS = frozenset({
 
 @pytest.mark.anyio
 async def test_tool_set_is_exact(env, fake_db):
-    """The service exposes exactly forty-one tools: `get_status` and thirteen
-    read-only tools, eleven agent-side write tools, ten human-side tools and
+    """The service exposes exactly forty-three tools: `get_status` and thirteen
+    read-only tools, eleven agent-side write tools, twelve human-side tools and
     the six process steps (MCP v2, `send_messages`, `contact_report` since
     2026-09-15, the three activity tools since 2026-09-19, the three
     document tools since 2026-11-10, `get_starred_conversations` since
     2026-11-21, `update_contact` since 2026-11-26, and `email_people`,
-    `store_emails` and `read_tracker` since 2026-12-28). Ledger ruling P2-11: this pins the
+    `store_emails`, `read_tracker`, `add_person` and `log_communication` since
+    2026-12-28). Ledger ruling P2-11: this pins the
     exact set, so a task adding a tool has to change this line and justify
     it.
     """
     async with Client(mcp_server.mcp) as client:
         tools = await client.list_tools()
     assert {tool.name for tool in tools} == READ_TOOLS | AGENT_WRITE_TOOLS | HUMAN_TOOLS | PROCESS_TOOLS
-    assert len(tools) == 41
+    assert len(tools) == 43
     assert all(tool.description for tool in tools), "every tool's docstring is what the agent reads"
 
 
@@ -1835,6 +1837,76 @@ async def test_an_email_contact_cannot_get_a_linkedin_message(write_db):
 def test_an_email_contacts_identity_has_no_linkedin_link():
     assert mcp_server._contact_identity("email.deb-00000", {"firstName": "Deb"}, {}) == ("Deb", None)
     assert mcp_server._contact_identity("ann", {}, {})[1] == "https://www.linkedin.com/in/ann"
+
+
+@pytest.mark.anyio
+async def test_update_contact_sets_and_clears_details(write_db):
+    seed_contact(write_db, "a", next_step="Old")
+    payload = await call_tool("update_contact", {
+        "doc_id": "a", "seniority": "VP", "next_step": "", "follow_up_on": "2026-09-14", "notes": "Knows Bob", "company": "Acme",
+    })
+    details = {"next_step": None, "follow_up_on": "2026-09-14", "notes": "Knows Bob", "company": "Acme"}
+    assert payload == {"ok": True, "updated": {"seniority": "VP", **details}, "cancelled": 0}
+    contact = stored(write_db, "analysis", "a")
+    assert {name: contact[name] for name in details} == details and contact["hand_set"] == ["seniority"]
+
+    alone = await call_tool("update_contact", {"doc_id": "a", "next_step": "Call"})
+    assert alone == {"ok": True, "updated": {"next_step": "Call"}, "cancelled": 0}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("args", [
+    {"doc_id": "a", "pipeline_stage": "lead", "follow_up_on": "soon"},
+    {"doc_id": "a", "pipeline_stage": "maybe", "follow_up_on": "2026-09-14"},
+])
+async def test_update_contact_with_one_bad_value_writes_nothing(write_db, args):
+    seed_contact(write_db, "a", pipeline_stage="prospect")
+    before = store_snapshot(write_db)
+    payload = await call_tool("update_contact", args)
+    assert (payload["ok"], payload["reason"]) == (False, "invalid") and store_snapshot(write_db) == before
+
+
+@pytest.mark.anyio
+async def test_update_contact_says_the_tracker_owns_the_step(write_db):
+    seed_contact(write_db, "a", tracker={"sheet_url": "https://claude.ai/s/1", "next_step": "Call"}, tracker_read_at=WRITE_NOW)
+    before = store_snapshot(write_db)
+    payload = await call_tool("update_contact", {"doc_id": "a", "pipeline_stage": "lead", "next_step": "Mine"})
+    assert (payload["ok"], payload["reason"], payload["sheet_url"]) == (False, "in_tracker", "https://claude.ai/s/1")
+    assert store_snapshot(write_db) == before
+
+
+@pytest.mark.anyio
+async def test_add_person_creates_one_and_gives_them_their_stored_mail(write_db):
+    seed_contact(write_db, "ann", firstName="Ann", pipeline_stage="lead", email1="ann@x.com")
+    write_db.collection("communications").document("mail.1").set({
+        "channel": "email", "addresses": ["ann@x.com", "deb@x.com"], "from_address": "deb@x.com", "mailbox": "me@mine.com",
+        "contact_doc_ids": ["ann"], "from_doc_ids": [], "is_sender": 0, "timestamp": WRITE_NOW, "text": "Hi",
+    })
+    payload = await call_tool("add_person", {
+        "name": "Deb Roe", "email": "Deb@X.com", "stage": "lead", "company": "Acme", "industry": "rcm", "next_step": "Call",
+    })
+    assert payload["ok"] is True and payload["doc_id"].startswith("email.deb-roe-")
+    contact = await call_tool("get_contact", {"doc_id": payload["doc_id"]})
+    assert (contact["name"], contact["industry"], contact["next_step"]) == ("Deb Roe", "RCM", "Call")
+    assert (await call_tool("get_conversation", {"doc_id": payload["doc_id"]}))["inbound_total"] == 1
+
+    taken = await call_tool("add_person", {"name": "Deb R", "email": "deb@x.com", "stage": "lead"})
+    assert (taken["ok"], taken["reason"], taken["doc_ids"]) == (False, "address_taken", [payload["doc_id"]])
+    bad = await call_tool("add_person", {"name": "Sam", "email": "sam", "stage": "lead"})
+    assert (bad["ok"], bad["reason"], bad["field"]) == (False, "invalid", "email") and "@" not in repr([payload, taken, bad])
+
+
+@pytest.mark.anyio
+async def test_log_communication_adds_a_call(write_db):
+    seed_contact(write_db, "a")
+    payload = await call_tool("log_communication", {"doc_id": "a", "channel": "Call", "date": "2026-09-09", "note": "Wants a demo"})
+    assert payload["ok"] is True and payload["id"].startswith("log.")
+    talk = await call_tool("get_conversation", {"doc_id": "a"})
+    assert (talk["transcript"], talk["channels"]) == ("2026-09-09 Note (call): Wants a demo", {"call": 1})
+
+    for args, reason in (({"doc_id": "ghost"}, "not_found"), ({"doc_id": "a/b"}, "not_found"), ({"date": "soon"}, "invalid"), ({"note": ""}, "invalid")):
+        refused = await call_tool("log_communication", {"doc_id": "a", "channel": "call", "date": "2026-09-09", "note": "x", **args})
+        assert (refused["ok"], refused["reason"]) == (False, reason)
 
 
 # --- emails copied by a Claude session --------------------------------------------

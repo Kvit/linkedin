@@ -36,6 +36,7 @@ import itertools
 import re
 import secrets
 import unicodedata
+import uuid
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -45,6 +46,7 @@ from linkedinmcp import documents, fetch_queue, queue
 
 ANALYSIS_COLLECTION = "analysis"
 EXTRACTED_COLLECTION = "extracted"
+COMMUNICATIONS_COLLECTION = "communications"
 
 #: Documents read by id, this many per `get_all` -- the tagged contacts of
 #: `list_contacts(tags=...)` and a `contact_report` page's joins -- as
@@ -636,6 +638,46 @@ def get_conversation(db, doc_id: str, *, max_chars: int = 20000) -> dict | None:
     if found is not None:
         del found["entries"]
     return found
+
+
+#: What a person can log by hand, each a note of theirs.
+LOGGED_CHANNELS = ("call", "meeting")
+
+
+def log_communication(
+    db, doc_id: str, channel: str, day: date, note: str, *, created_by: str, tz: str, now: datetime,
+) -> str | None:
+    """Add a call or a meeting to the contact's conversation, at noon of its
+    day in `tz`, and return its id, or `None` when there is no such contact.
+    Raises `ValueError` naming a bad field: another channel, a day after today,
+    or an empty note."""
+    if channel not in LOGGED_CHANNELS:
+        raise ValueError("channel")
+    if day > now.astimezone(ZoneInfo(tz)).date():
+        raise ValueError("date")
+    if not note.strip():
+        raise ValueError("note")
+    if not db.collection(ANALYSIS_COLLECTION).document(doc_id).get().exists:
+        return None
+    entry_id = f"log.{uuid.uuid4().hex}"
+    noon = datetime(day.year, day.month, day.day, 12, tzinfo=ZoneInfo(tz)).astimezone(UTC)
+    db.collection(COMMUNICATIONS_COLLECTION).document(entry_id).create({
+        "channel": channel, "contact_doc_ids": [doc_id], "is_sender": None, "timestamp": noon, "text": note.strip(),
+        "created_by": created_by, "created_at": now,
+    })
+    return entry_id
+
+
+def remove_logged(db, doc_id: str, entry_id: str) -> bool:
+    """Delete a call or a meeting of this contact. An email, or an entry of
+    somebody else, stays and gives `False`."""
+    reference = db.collection(COMMUNICATIONS_COLLECTION).document(entry_id)
+    snapshot = reference.get()
+    entry = (snapshot.to_dict() or {}) if snapshot.exists else {}
+    if entry.get("channel") not in LOGGED_CHANNELS or entry.get("contact_doc_ids") != [doc_id]:
+        return False
+    reference.delete()
+    return True
 
 
 def names_of(db, analysis: dict[str, dict]) -> dict[str, str | None]:
