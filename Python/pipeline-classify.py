@@ -134,7 +134,7 @@ def main(argv=None) -> int:
     ))
     tally = run.tally
 
-    print(f"  messages:      {tally['messages']:,} read")
+    print(f"  entries:       {tally['messages']:,} readable messages, emails and calls")
     print(f"  contacts:      {tally['contacts']:,} with readable messages, "
           f"{tally['with_inbound']:,} with an inbound one")
     print(f"  silent:        {tally['silent']:,} marked {SILENT_STAGE} by rule")

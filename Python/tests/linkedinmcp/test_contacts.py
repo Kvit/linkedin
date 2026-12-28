@@ -899,6 +899,14 @@ def test_needs_touch_stays_the_linkedin_rule():
     assert [row["doc_id"] for row in contacts.list_contacts(db, SETTINGS, NOW, stage="prospect")] == [DEB]
 
 
+def test_a_stage_set_by_hand_is_keyed_on_the_newest_word_of_any_channel():
+    db = FakeFirestore()
+    seed_analysis(db, "a")
+    seed_mail(db, "mail.1", ["a"], sender=["a"], text="Yes", at=NOW)
+    written = contacts.update_fields(db, "a", {"pipeline_stage": "lead"}, NOW)
+    assert written["update"]["pipeline_message_id"] == "mail.1"
+
+
 # --- calls and meetings ----------------------------------------------------------
 
 

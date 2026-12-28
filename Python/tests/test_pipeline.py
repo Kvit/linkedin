@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pipeline import (
     NO_PROFILE,
     NOT_CLASSIFIED,
+    PIPELINE_INSTRUCTIONS,
     SILENT_STAGE,
     build_prompt,
     build_transcripts,
@@ -273,6 +274,10 @@ def _entry(inbound_total, newest_id=None, newest_date=None):
         "inbound_total": inbound_total,
         "newest_inbound_id": newest_id,
         "newest_inbound_date": newest_date,
+        "newest_inbound_channel": "linkedin" if newest_id else None,
+        "newest_linkedin_inbound_id": newest_id,
+        "email_inbound_ids": frozenset(),
+        "linkedin_total": inbound_total + 1,
     }
 
 
@@ -361,6 +366,70 @@ def test_a_stage_set_by_hand_is_still_requeued_by_force_or_a_newer_reply():
 
     _silent, queue, _tally = plan_pipeline({"ann": _entry(2, "m5", _day(5))}, {"ann": by_hand})
     assert queue == ["ann"]
+
+
+def _queued(messages, communications, **stored) -> list[str]:
+    """Who `plan_pipeline` sends to Gemini, for Ann with `stored`."""
+    _silent, queue, _tally = plan_pipeline(build_transcripts(messages, communications), {"ann": stored})
+    return queue
+
+
+BY_HAND = {"pipeline_stage": "lead", "hand_set": ["pipeline_stage"]}
+
+
+def test_mail_older_than_the_stage_changes_nothing():
+    """The first copy brings months of old mail: it must not judge again what is judged."""
+    old = [_mail("e1", ["ann"], 0, _day(5), sender=["ann"])]
+    reply = [_msg("m1", "c1", "ann", 0, _day(3))]
+
+    assert _queued([], old, **BY_HAND, pipeline_classified_at=_day(10)) == []
+    assert _queued(reply, old, pipeline_stage="lead", pipeline_message_id="m1", pipeline_classified_at=_day(10)) == []
+    assert _queued(reply, old, pipeline_stage="lead", pipeline_message_id="m1") == ["ann"]  # no time stored: read it
+
+
+def test_a_newer_email_queues_the_person():
+    new = [_mail("e2", ["ann"], 0, _day(12), sender=["ann"])]
+
+    assert _queued([], new, **BY_HAND, pipeline_classified_at=_day(10)) == ["ann"]
+    assert _queued([], new, pipeline_stage="prospect", pipeline_message_id="m1", pipeline_classified_at=_day(10)) == ["ann"]
+    assert _queued([], new) == ["ann"]
+
+
+def test_old_mail_never_hides_a_new_linkedin_reply():
+    """A stage set by hand on day 10, before LinkedIn's reply of day 5 was
+    synced. Without the email of day 6 the reply is queued, so with it too."""
+    reply = [_msg("m1", "c1", "ann", 0, _day(5))]
+    old = [_mail("e1", ["ann"], 0, _day(6), sender=["ann"])]
+
+    assert _queued(reply, [], **BY_HAND, pipeline_classified_at=_day(10)) == ["ann"]
+    assert _queued(reply, old, **BY_HAND, pipeline_classified_at=_day(10)) == ["ann"]
+
+
+def test_a_stage_read_from_an_email_is_not_read_again():
+    """The stage was read from the email of day 8. A reply of day 5 was in that
+    text too, and mail of day 7 that is copied later asks for nothing."""
+    reply = [_msg("m1", "c1", "ann", 0, _day(5))]
+    read = _mail("e2", ["ann"], 0, _day(8), sender=["ann"])
+    later = _mail("e1", ["ann"], 0, _day(9), sender=["ann"])
+    stored = {"pipeline_stage": "lead", "pipeline_message_id": "e2", "pipeline_classified_at": _day(10)}
+
+    assert _queued(reply, [read], **stored) == []
+    assert _queued(reply, [read, later], **stored) == []
+
+
+def test_someone_with_email_only_gets_no_silent_prospect():
+    ours = [_mail("e1", ["ann"], 1, _day(2))]
+
+    silent, queue, tally = plan_pipeline(build_transcripts([], ours), {"ann": {}})
+    assert (silent, queue, tally["unchanged"]) == ([], [], 1)
+    silent, _queue, _tally = plan_pipeline(build_transcripts([_msg("m1", "c1", "ann", 1, _day(1))], ours), {"ann": {}})
+    assert silent == ["ann"]
+
+
+def test_the_prompt_says_whose_words_count():
+    """What another person wrote, or our own note, is no evidence of what the contact wants."""
+    given = PIPELINE_INSTRUCTIONS.split("CONVERSATION:")[1].split("# Task")[0]
+    assert all(f'"{who}" lines' in given for who in ("Me", "Them", "Other", "Note")) and "never evidence" in given
 
 
 def test_a_forced_contact_with_no_messages_is_reported_not_ignored():

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import pipeline
 import profiles
 from linkedinmcp import clients, fetch_queue, jobs, monitor, queue, state, steps
 from tests.linkedinmcp.fake_firestore import FakeFirestore
@@ -222,6 +223,44 @@ def test_a_dry_classify_stages_plans_the_new_replies_without_calling_gemini(db, 
     assert result["would_classify"] == 1
     assert [row["doc_id"] for row in result["contacts"]] == ["lee"]
     assert db.collection("analysis").document("lee").get().to_dict().get("pipeline_stage") is None
+
+
+def seed_email(db, mail_id, doc_id, at, text):
+    """One stored email from this contact, as `emails.store` writes it."""
+    db.collection("communications").document(mail_id).set({
+        "channel": "email", "contact_doc_ids": [doc_id], "from_doc_ids": [doc_id], "is_sender": 0, "timestamp": at, "text": text,
+    })
+
+
+def test_a_dry_classify_stages_lists_a_person_who_wrote_by_email(db, tmp_path, no_gemini):
+    seed_contact(db, "lee")
+    seed_email(db, "mail.1", "lee", NOW - timedelta(days=1), "What does it cost?")
+
+    result = steps.classify_stages(make_job(db, make_settings(tmp_path), "classify_stages", {"dry_run": True}))
+
+    assert [row["doc_id"] for row in result["contacts"]] == ["lee"]
+
+
+def test_classify_stages_reads_an_email_and_alerts_a_new_lead(db, tmp_path, monkeypatch):
+    read, alerts = [], []
+
+    async def judge(client, contact, transcript, **kwargs):
+        read.append(transcript)
+        return pipeline.PipelineAnalysis(stage="lead", reason="asked what it costs")
+
+    monkeypatch.setattr(clients, "gemini_client", lambda: object())
+    monkeypatch.setattr(pipeline, "classify_conversation", judge)
+    monkeypatch.setattr(jobs, "_alert_new_leads", lambda db, rows, now: alerts.extend(rows) or len(rows))
+    seed_contact(db, "lee", pipeline_stage="prospect")
+    seed_message(db, "m1", "lee", is_sender=1, timestamp=NOW - timedelta(days=3), text="Hi Lee")
+    seed_email(db, "mail.1", "lee", NOW - timedelta(days=1), "What does it cost?")
+
+    result = steps.classify_stages(make_job(db, make_settings(tmp_path), "classify_stages", {"dry_run": False}))
+
+    assert (result["classified"], result["new_leads"], [row["doc_id"] for row in alerts]) == (1, 1, ["lee"])
+    assert len(read) == 1 and "Them (email): What does it cost?" in read[0] and "Me (LinkedIn): Hi Lee" in read[0]
+    stored = db.collection("analysis").document("lee").get().to_dict()
+    assert (stored["pipeline_stage"], stored["pipeline_message_id"]) == ("lead", "mail.1")
 
 
 # =============================================================================

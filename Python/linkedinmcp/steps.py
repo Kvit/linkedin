@@ -351,7 +351,7 @@ def classify_contacts(job) -> dict:
 
 def classify_stages(job) -> dict:
     """`pipeline-classify.py`: the sales-pipeline stage of every contact whose
-    newest inbound message is not classified yet -- or of `doc_ids` only,
+    newest inbound message or email is not classified yet -- or of `doc_ids` only,
     `force` classifying them again whatever is stored -- at most `limit`,
     newest conversations first, through `pipeline.run_pipeline`. A new
     `lead` raises one alert, as `sync_messages` does. A dry run plans
@@ -367,8 +367,7 @@ def classify_stages(job) -> dict:
     db = job.db
 
     if dry_run:
-        documents = pipeline.load_messages(db.collection(pipeline.MESSAGES_COLLECTION), doc_ids)
-        transcripts = pipeline.build_transcripts(documents)
+        transcripts = pipeline.load_transcripts(db, doc_ids)
         stored = pipeline.load_contacts(db, db.collection(pipeline.ANALYSIS_COLLECTION), transcripts)
         forced = frozenset(doc_ids) if (doc_ids and force) else frozenset()
         silent, planned, tally = pipeline.plan_pipeline(transcripts, stored, force=forced)

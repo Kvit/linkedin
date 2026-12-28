@@ -903,8 +903,8 @@ def update_fields(db, doc_id: str, values: dict[str, str], now: datetime) -> dic
     - Every other field joins `hand_set` (with `hand_set_at`), so the
       classifiers keep it. A stage also gets `pipeline_reason`
       `HAND_REASON`, `pipeline_classified_at` and, when the contact has
-      written, `pipeline_message_id` of their newest message, so it holds
-      until a newer reply.
+      written, `pipeline_message_id` of their newest message or email, so it
+      holds until a newer one.
 
     Returns `{"update": <fields written>, "cancelled": <items>}`, or `None`
     when there is no such contact (nothing is created). Raises `ValueError`
@@ -934,8 +934,7 @@ def update_fields(db, doc_id: str, values: dict[str, str], now: datetime) -> dic
         import pipeline
 
         update |= {"pipeline_reason": HAND_REASON, "pipeline_classified_at": firestore.SERVER_TIMESTAMP}
-        documents = pipeline.load_messages(db.collection(pipeline.MESSAGES_COLLECTION), [doc_id])
-        newest = (pipeline.build_transcripts(documents).get(doc_id) or {}).get("newest_inbound_id")
+        newest = (pipeline.load_transcripts(db, [doc_id]).get(doc_id) or {}).get("newest_inbound_id")
         if newest:
             update["pipeline_message_id"] = newest
     reference.set(update, merge=True)
