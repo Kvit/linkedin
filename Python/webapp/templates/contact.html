@@ -12,6 +12,33 @@
 
 <div class="contact-layout">
 <aside class="contact-side">
+{% set base = "/contacts/" ~ contact.doc_id|urlencode %}
+{% set in_tracker = follow_up.source == "tracker" %}
+<section class="side-form" aria-labelledby="next-title">
+  <h2 id="next-title">Next step</h2>
+  {% if in_tracker %}
+  <p class="next-step">{{ follow_up.next_step or "None in the tracker" }}</p>
+  <dl class="detail facts">
+    <dt>Follow up</dt><dd>{{ follow_up.follow_up_on or "" }}</dd>
+    <dt>Tracker status</dt><dd>{{ follow_up.status or "" }}</dd>
+    <dt>Tracker read</dt><dd>{{ follow_up.read_at|local(tz) }}</dd>
+  </dl>
+  <p class="hint">The step and the date are edited in the tracker
+    {%- if follow_up.sheet_url and follow_up.sheet_url.startswith("https://") %}: <a href="{{ follow_up.sheet_url }}" target="_blank" rel="noopener noreferrer">open the Sheet</a>{% endif %}.</p>
+  {% endif %}
+  <form method="post" action="{{ base }}/details">
+    {% if not in_tracker %}
+    <label>What to do next <input type="text" name="next_step" value="{{ follow_up.next_step or "" }}"></label>
+    <label>Follow up on <input type="date" name="follow_up_on" value="{{ follow_up.follow_up_on or "" }}"></label>
+    {% endif %}
+    <label>Notes <textarea name="notes" rows="4">{{ contact.notes or "" }}</textarea></label>
+    <div class="side-bar">
+      <button type="submit">{{ "Save notes" if in_tracker else "Save" }}</button>
+      {% if follow_up.source == "app" %}<button type="submit" class="success" formaction="{{ base }}/done" title="Clear the step and its date; the notes stay as they were saved">Done</button>{% endif %}
+    </div>
+  </form>
+</section>
+
 <dl class="detail">
   {% for field in fields %}
   <dt>{{ field.label }}</dt>
@@ -44,16 +71,32 @@
 </dl>
 <dl class="detail facts">
   <dt>Sent / replied</dt><dd class="num">{{ contact.sent_total or 0 }} / {{ contact.replied_total or 0 }}</dd>
-  <dt>Last sent</dt><dd>{{ day(contact.last_sent_date) }}</dd>
-  <dt>Last reply</dt><dd>{{ day(contact.last_reply_date) }}</dd>
+  <dt>LinkedIn last sent</dt><dd>{{ day(contact.last_sent_date) }}</dd>
+  <dt>LinkedIn last reply</dt><dd>{{ day(contact.last_reply_date) }}</dd>
   <dt>Intro sent</dt><dd>{{ day(contact.intro_sent_at) }}</dd>
   <dt>Connected</dt><dd>{{ connected_at|local(tz) }}</dd>
 </dl>
+
+<section class="side-form" aria-labelledby="identity-title">
+  <h2 id="identity-title">Company and email</h2>
+  <form method="post" action="{{ base }}/identity">
+    <label>Company <input type="text" name="company" value="{{ contact.company or "" }}"></label>
+    <label>Email <input type="text" inputmode="email" autocomplete="off" name="email1" value="{{ own_addresses.email1 }}"></label>
+    <label>Second email <input type="text" inputmode="email" autocomplete="off" name="email2" value="{{ own_addresses.email2 }}"></label>
+    {% for address in tracker_addresses %}<p class="hint">{{ address }} from the tracker</p>{% endfor %}
+    {% if has_address %}<p class="hint">Changing an address also deletes the copies of emails that then belong to nobody here. Gmail keeps them.</p>{% endif %}
+    <div class="side-bar"><button type="submit">Save</button></div>
+  </form>
+</section>
 </aside>
 
 <div class="contact-main">
 <section class="compose" aria-labelledby="compose-title">
-  <h2 id="compose-title">New message</h2>
+  {% if not on_linkedin %}
+  <h2 id="compose-title">Email contact</h2>
+  <p class="muted">They are not on LinkedIn: write to them by email.</p>
+  {% else %}
+  <h2 id="compose-title">New LinkedIn message</h2>
   <form method="post" action="/contacts/{{ contact.doc_id|urlencode }}/send" class="compose-form"
         data-ai="/contacts/{{ contact.doc_id|urlencode }}/expand" data-limit="{{ max_chars }}"
         data-ai-empty="Write a note first: Expand with AI turns it into the message."
@@ -71,10 +114,23 @@
     <p class="compose-status" data-status role="status" hidden></p>
     {% include "_compose_feedback.html" %}
   </form>
+  {% endif %}
 </section>
 
 <section class="thread" aria-labelledby="thread-title">
   <h2 id="thread-title">Conversation</h2>
+  {% if copied_through %}<p class="thread-note">Email copied through {{ copied_through|local(tz) }}</p>
+  {% elif has_address %}<p class="thread-note">No email copied yet</p>{% endif %}
+  <details class="log">
+    <summary>Log a call or a meeting</summary>
+    <form method="post" action="{{ base }}/log" class="log-form">
+      <label>Kind <select name="channel"><option value="call">Call</option><option value="meeting">Meeting</option></select></label>
+      <label>Date <input type="date" name="date" value="{{ today }}" max="{{ today }}" required></label>
+      <label class="wide">Note <textarea name="note" rows="3" required></textarea></label>
+      <button type="submit">Add to the conversation</button>
+    </form>
+  </details>
+  {% set can_log = true %}
   {% include "_thread.html" %}
 </section>
 </div>
@@ -94,4 +150,5 @@
 
 <details><summary>Profile summary{% if contact.summary_truncated %} (truncated){% endif %}</summary><pre>{{ contact.summary or "" }}</pre></details>
 <script src="/static/compose.js"></script>
+<script src="/static/thread.js"></script>
 {% endblock %}

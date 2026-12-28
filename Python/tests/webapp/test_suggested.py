@@ -109,6 +109,19 @@ def test_the_list_shows_every_draft_with_no_day_filter(client):
     assert 'name="days"' not in page
 
 
+def test_the_page_shows_the_same_conversation_without_a_log_form(client, db):
+    db.collection("communications").document("mail.1").set({
+        "channel": "email", "contact_doc_ids": ["ann"], "from_doc_ids": ["ann"], "from_name": "Ann Lee", "is_sender": 0,
+        "timestamp": POSTED, "subject": "Pricing", "text": "Here is more.",
+    })
+    db.collection("communications").document("log.1").set({
+        "channel": "call", "contact_doc_ids": ["ann"], "is_sender": None, "timestamp": POSTED, "text": "Wants a demo",
+    })
+    page = client.get("/suggested/ann").text
+    assert "Here is more." in page and "Wants a demo" in page and 'data-filter="email"' in page
+    assert 'Our conversation <span class="count">3</span>' in page and "/log" not in page
+
+
 def test_the_page_shows_the_draft_and_what_they_did_newest_first(client):
     page = client.get("/suggested/ann").text
     assert f'data-saved="{DRAFT}"' in page and "https://www.linkedin.com/posts/ann-1" in page

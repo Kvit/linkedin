@@ -18,8 +18,8 @@
   <dt>Handling</dt><dd>{{ contact.handling or "none" }}</dd>
   <dt>Industry</dt><dd>{{ contact.industry or record.industry or "" }}</dd>
   <dt>Sent / replied</dt><dd class="num">{{ contact.sent_total or 0 }} / {{ contact.replied_total or 0 }}</dd>
-  <dt>Last sent</dt><dd>{{ contact.last_sent_date|local(tz) }}</dd>
-  <dt>Last reply</dt><dd>{{ contact.last_reply_date|local(tz) }}</dd>
+  <dt>LinkedIn last sent</dt><dd>{{ contact.last_sent_date|local(tz) }}</dd>
+  <dt>LinkedIn last reply</dt><dd>{{ contact.last_reply_date|local(tz) }}</dd>
   <dt>Connected</dt><dd>{{ contact.connected_at|local(tz) }}</dd>
   <dt>Last activity</dt><dd>{{ record.last_activity|local(tz) }}</dd>
   <dt>Checked</dt><dd>{{ record.updated_at|local(tz) }}</dd>
@@ -98,7 +98,7 @@
 <section class="thread">
   <div class="tab-list" role="tablist" aria-label="Before you send">
     <button type="button" role="tab" id="tab-activity" aria-controls="panel-activity" aria-selected="true">What they did <span class="count">{{ items|length }}</span></button>
-    <button type="button" role="tab" id="tab-conversation" aria-controls="panel-conversation" aria-selected="false">Our conversation <span class="count">{{ sides.count("me") + sides.count("them") + unsynced|length }}</span></button>
+    <button type="button" role="tab" id="tab-conversation" aria-controls="panel-conversation" aria-selected="false">Our conversation <span class="count">{{ sides|length + unsynced|length }}</span></button>
   </div>
   <div role="tabpanel" id="panel-activity" aria-labelledby="tab-activity">
     {% if items %}
@@ -136,6 +136,7 @@
 </div>
 </div>
 <script src="/static/compose.js"></script>
+<script src="/static/thread.js"></script>
 <script>
   // The tabs under the box: one panel shown at a time.
   const tabs = document.querySelectorAll('[role="tab"]');

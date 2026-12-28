@@ -1,11 +1,14 @@
-"""The Contact screen: one contact whole, and the five dropdowns that change
-it.
+"""The Contact screen: one person whole. Their conversation on every channel,
+what to do next, their company and addresses, and the five dropdowns that
+classify them.
 
 Everything shown comes from `linkedinmcp.contacts`, whose readers build
-explicit whitelists -- `email*` and `phone*` never reach a page -- and
-give every contact date as an ISO string in the service's time zone.
-`get_conversation` imports `pipeline` (about 0.8 s, once per process) for
-the transcript. `clients.firestore_client` is called through its module,
+explicit whitelists and give every contact date as an ISO string in the
+service's time zone. Two things are read from `analysis/{doc_id}` itself: the
+email addresses, shown here behind the Google sign-in and nowhere else (the
+user's decision of 2026-12-28), and how far their email was copied. Phone
+numbers never reach a page. `conversation` imports `pipeline` (about 0.8 s,
+once per process). `clients.firestore_client` is called through its module,
 so a test can replace it.
 
 The headline comes from the frame, not from `get_contact`: that reader
@@ -15,10 +18,10 @@ shows. The connection date is read from `fetch_queue` each time, as the
 service's `contact_report` reads it, else taken from the frame, which also
 holds LinkedIn Helper's date.
 
-The dropdowns write `analysis/{doc_id}` at once, always with `merge=True`
+Every write goes to `analysis/{doc_id}` at once, always with `merge=True`
 and only when the document exists: it holds the only copy of some
-contacts' names and emails, and a contact is never created here. Their
-values are the classifiers' own vocabulary: `profiles.Industry`,
+contacts' names and emails, and a contact is never created here. The
+dropdowns' values are the classifiers' own vocabulary: `profiles.Industry`,
 `Function` and `Seniority`, `pipeline.Stage`, and for handling `none` plus
 `functions.HANDLING_HOLDS`.
 
@@ -35,13 +38,21 @@ values are the classifiers' own vocabulary: `profiles.Industry`,
   does.
 - Release takes a field name out of `hand_set` without changing the value,
   so the classifiers may change it again.
+- The next step, its date and the notes are `contacts.update_details`; Done
+  clears the first two. For a person in the tracker Sheet the first two are
+  the tracker's: the page shows them and refuses to change them.
+- The addresses are `emails.set_addresses`, which also gives the stored
+  emails to their people again and deletes those that belong to nobody.
+- A call or a meeting is added to `communications` and can be removed; an
+  email cannot.
 
 After a write the frame row is patched, so the list and the Home counts
 show it at once, and the page reloads with a notice.
 
 The message box above the conversation posts to `compose.py`, which
 renders this screen again through `render_contact` when a Send or an
-Approve is refused, so the text stays in the box.
+Approve is refused, so the text stays in the box. A contact who is not on
+LinkedIn has no message box.
 """
 
 import re
@@ -49,15 +60,17 @@ import secrets
 from datetime import date
 from typing import Annotated, get_args
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from google.cloud import firestore
 
 import functions
 import pipeline
 import profiles
-from linkedinmcp import clients, clock, contacts as reads, queue
+from lib.contacts import on_linkedin
+from linkedinmcp import clients, clock, contacts as reads, emails, queue
 from webapp import projection, render
 
 router = APIRouter()
@@ -105,8 +118,27 @@ SYNC_NOTES = {
 }
 
 
+#: The lines the forms below leave, by the code in their redirect's `note`.
+NOTES = {
+    "details": "Next step and notes saved.",
+    "done": "Done: the next step and its date are cleared.",
+    "identity": "Company and addresses saved.",
+    "logged": "Added to the conversation.",
+    "removed": "Removed from the conversation.",
+    "in_tracker": "Not saved: the next step and the date of this person are edited in the tracker Sheet.",
+    "bad_day": "Not saved: the date is not a date.",
+    "bad_address": "Not saved: that is not one email address.",
+    "log_channel": "Not added: choose a call or a meeting.",
+    "log_date": "Not added: the date is not a date, or it is after today.",
+    "log_note": "Not added: write a note about the call or meeting.",
+    "not_removed": "Not removed: it is not a call or a meeting of this contact.",
+}
+
+
 def _notice(params) -> str:
     """The line a write leaves on the reloaded page, read from its redirect."""
+    if (note := params.get("note")) in NOTES:
+        return NOTES[note]
     if re.fullmatch(r"\d{2}:\d{2}", params.get("sent", "")):
         return f"Sent at {params['sent']}. {SYNC_NOTES.get(params.get('sync'), '')}".strip()
     if re.fullmatch(r"\d{2}:\d{2}", params.get("approved", "")):
@@ -117,39 +149,6 @@ def _notice(params) -> str:
     if (name := params.get("released")) in CHOICES:
         return f"{CHOICES[name][0]} released: the classifiers may change it again."
     return ""
-
-
-#: The two kinds of line in `pipeline.build_transcripts`' text: a
-#: conversation's header, and one message with its day and side.
-_PART = re.compile(r"--- conversation (\d+) ---")
-_MESSAGE = re.compile(r"(\d{4}-\d{2}-\d{2}) (Me|Them): (.*)")
-
-
-def thread(conversation: dict | None) -> list[dict]:
-    """`get_conversation`'s transcript as conversations of messages, for the
-    screen to lay out: `[{"number", "messages": [{"day", "side", "text"}]}]`,
-    `side` `me` or `them`. The text is parsed rather than the messages read
-    again, so the screen shows exactly what the classifiers read, one
-    whitespace-collapsed paragraph per message.
-
-    A transcript cut to its newest characters (`truncated`) can start
-    mid-line: that first line is dropped. Any other line that is not a
-    message is kept as `side` `None`, never lost."""
-    if conversation is None:
-        return []
-    parts: list[dict] = []
-    for index, line in enumerate(conversation["transcript"].split("\n")):
-        if header := _PART.fullmatch(line):
-            parts.append({"number": int(header[1]), "messages": []})
-            continue
-        if not parts:
-            parts.append({"number": None, "messages": []})
-        if found := _MESSAGE.fullmatch(line):
-            day, side, text = found.groups()
-            parts[-1]["messages"].append({"day": date.fromisoformat(day), "side": side.lower(), "text": text})
-        elif not (index == 0 and conversation.get("truncated")):
-            parts[-1]["messages"].append({"day": None, "side": None, "text": line})
-    return [part for part in parts if part["messages"]]
 
 
 def unsynced_sends(db, doc_id: str) -> list[dict]:
@@ -166,14 +165,26 @@ def unsynced_sends(db, doc_id: str) -> list[dict]:
     return [item for item in reversed(items) if item.get("status") != queue.SENT or item.get("message_id") not in stored]
 
 
-def conversation_context(db, doc_id: str) -> dict:
-    """What `_thread.html` shows: the conversation, its parts and sides, and the unsynced sends."""
-    conversation = reads.get_conversation(db, doc_id)
-    parts = thread(conversation)
+#: The channels, in the order of the filter buttons, with their names on the page.
+CHANNELS = {"linkedin": "LinkedIn", "email": "Email", "call": "Call", "meeting": "Meeting"}
+
+
+def conversation_context(db, doc_id: str, tz: str) -> dict:
+    """What `_thread.html` shows: `entries`, every message, email, call and
+    meeting, oldest first, each with its `day` in `tz`; `channels`, the count
+    of each channel in button order; `sides`; and the unsynced sends."""
+    conversation = reads.conversation(db, doc_id)
+    entries = [
+        entry | {"day": entry["timestamp"].astimezone(ZoneInfo(tz)).date()}
+        for entry in (conversation["entries"] if conversation else [])
+    ]
+    counts = conversation["channels"] if conversation else {}
     return {
-        "conversation": conversation, "parts": parts,
-        "sides": [message["side"] for part in parts for message in part["messages"]],
-        "unsynced": unsynced_sends(db, doc_id),
+        "conversation": conversation, "entries": entries, "sides": [entry["side"] for entry in entries],
+        "channels": [
+            {"name": name, "label": label, "count": counts[name]} for name, label in CHANNELS.items() if name in counts
+        ],
+        "channel_names": CHANNELS, "unsynced": unsynced_sends(db, doc_id),
     }
 
 
@@ -192,6 +203,10 @@ def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: 
     contact = reads.get_contact(db, request.app.state.outreach, doc_id, full=True)
     if contact is None:
         raise HTTPException(status_code=404, detail="No such contact.")
+    _, stored = _existing(db, doc_id)
+    own = {field: stored.get(field) or "" for field in reads.EMAIL_FIELDS}
+    addresses = reads.addresses(stored)
+    tz = request.app.state.outreach.tz
     listed = projection.contact_row(request.app.state.contacts.frame, doc_id)
     if listed is not None and listed["headline"]:
         contact["headline"] = listed["headline"]
@@ -214,7 +229,11 @@ def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: 
     return render.templates.TemplateResponse(
         request, "contact.html",
         render.page_context(
-            request, contact=contact, **conversation_context(db, doc_id),
+            request, contact=contact, **conversation_context(db, doc_id, tz),
+            follow_up=reads.follow_up(stored), own_addresses=own, on_linkedin=on_linkedin(doc_id),
+            tracker_addresses=sorted(addresses - {reads.clean_address(value) for value in own.values()}),
+            has_address=bool(addresses), copied_through=emails.copied_through(stored),
+            today=clock.utcnow().astimezone(ZoneInfo(tz)).date().isoformat(),
             connected_at=connected_at, fields=fields, notice=notice,
             compose={"text": "", "refusal": None, "warnings": [], "open_item": None, "action": "send",
                      "approve_url": f"/contacts/{quote(doc_id, safe='')}/approve", **(compose or {}),
@@ -254,3 +273,83 @@ def release_field(request: Request, doc_id: str, name: Annotated[str, Form()]):
     reference.set({"hand_set": hand_set, "hand_set_at": firestore.SERVER_TIMESTAMP}, merge=True)
     request.app.state.contacts.patch(doc_id, hand_set=hand_set)
     return _back(doc_id, released=name)
+
+
+async def _posted(request: Request) -> dict[str, str]:
+    """The form as posted: an empty field is there, a missing one is not.
+    `Form` cannot tell them apart, and here one clears and the other keeps."""
+    return {name: value for name, value in (await request.form()).items() if isinstance(value, str)}
+
+
+Posted = Annotated[dict[str, str], Depends(_posted)]
+
+
+def _save_details(request: Request, doc_id: str, values: dict[str, str], note: str) -> RedirectResponse:
+    try:
+        written = reads.update_details(clients.firestore_client(), doc_id, values)
+    except reads.InTracker:
+        return _back(doc_id, note="in_tracker")
+    except ValueError:
+        return _back(doc_id, note="bad_day")
+    if written is None:
+        raise HTTPException(status_code=404, detail="No such contact.")
+    return _back(doc_id, note=note)
+
+
+@router.post("/contacts/{doc_id}/details")
+def save_details(request: Request, doc_id: str, form: Posted):
+    """The next step, its date and the notes; an empty one is cleared. The
+    page of a person in the tracker posts the notes alone."""
+    return _save_details(
+        request, doc_id, {name: form[name] for name in ("next_step", "follow_up_on", "notes") if name in form}, "details",
+    )
+
+
+@router.post("/contacts/{doc_id}/done")
+def finish_step(request: Request, doc_id: str):
+    """Clear the next step and its date; the notes stay."""
+    return _save_details(request, doc_id, {"next_step": "", "follow_up_on": ""}, "done")
+
+
+@router.post("/contacts/{doc_id}/identity")
+def save_identity(request: Request, doc_id: str, form: Posted):
+    """The company and the two addresses. A bad address saves nothing."""
+    db = clients.firestore_client()
+    _, stored = _existing(db, doc_id)
+    first, second = (form.get(field, stored.get(field) or "") for field in reads.EMAIL_FIELDS)
+    try:
+        emails.set_addresses(db, doc_id, first, second)
+    except ValueError:
+        return _back(doc_id, note="bad_address")
+    if "company" in form:
+        written = reads.update_details(db, doc_id, {"company": form["company"]})
+        request.app.state.contacts.patch(
+            doc_id, **{key: value for key, value in (written or {}).items() if key in projection.SCHEMA},
+        )
+    return _back(doc_id, note="identity")
+
+
+@router.post("/contacts/{doc_id}/log")
+def log_entry(request: Request, doc_id: str, form: Posted):
+    """Add a call or a meeting to the conversation."""
+    try:
+        day = date.fromisoformat(form.get("date", ""))
+    except ValueError:
+        return _back(doc_id, note="log_date")
+    try:
+        entry_id = reads.log_communication(
+            clients.firestore_client(), doc_id, form.get("channel", ""), day, form.get("note", ""),
+            created_by="webapp", tz=request.app.state.outreach.tz, now=clock.utcnow(),
+        )
+    except ValueError as error:
+        return _back(doc_id, note=f"log_{error}")
+    if entry_id is None:
+        raise HTTPException(status_code=404, detail="No such contact.")
+    return _back(doc_id, note="logged")
+
+
+@router.post("/contacts/{doc_id}/log/{entry_id}/remove")
+def remove_entry(request: Request, doc_id: str, entry_id: str):
+    """Delete a call or a meeting. An email cannot be removed here."""
+    removed = reads.remove_logged(clients.firestore_client(), doc_id, entry_id)
+    return _back(doc_id, note="removed" if removed else "not_removed")

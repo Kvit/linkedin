@@ -13,7 +13,7 @@ from linkedinmcp import clients, clock, ledger, queue, state
 from tests.linkedinmcp.fake_firestore import FakeFirestore
 from tests.linkedinmcp.fake_unipile import FakeUnipile, chat, provider_id_of, seed_contact, seed_item, seed_message
 from tests.webapp.conftest import outreach_settings, webapp_settings
-from webapp import app as webapp_app, compose, projection, routine
+from webapp import app as webapp_app, compose, projection, routine, suggested
 
 NOW = datetime(2026, 9, 10, 12, 0, tzinfo=UTC)  # 07:00 in Chicago
 TOKEN = "form-token-0123456789"
@@ -254,6 +254,11 @@ def test_expand_writes_the_message_from_the_note_and_the_conversation(client, mo
     assert "At most 1200 characters" in config.system_instruction
 
     assert client.post("/contacts/ann/expand", json={"text": "  "}).json()["ok"] is False
+
+
+def test_both_prompts_explain_the_lines_of_every_channel():
+    for prompt in (compose.expand_instructions(700), suggested.rework_instructions(700)):
+        assert all(f'"{who}" lines' in prompt for who in ("Me", "Them", "Other", "Note"))
 
 
 def test_an_email_contact_cannot_be_messaged_on_linkedin(client, db, linkedin, outreach):
