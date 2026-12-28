@@ -350,9 +350,12 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.7.0`, revision `linkedin-contacts-00020-wzg`, deployed
-2026-12-28 21:09 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`,
-from commit 703d5ef: Need my answer lists who waits for something, with
+**Running now:** `v1.8.0`, revision `linkedin-contacts-00021-ck4`, deployed
+2026-12-28 22:10 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`,
+from commit 280a682: the Follow-up column in the Contacts list, and no due date
+on the Contact screen. Its application startup took 50 seconds. Before it,
+`v1.7.0`, revision `linkedin-contacts-00020-wzg`, 2026-12-28 21:09 (UTC), from
+commit 703d5ef: Need my answer lists who waits for something, with
 **Dismiss**; Expand and Rework with AI on `gemini-4-neon`; and one conversation
 per person (email, calls and meetings, next step, addresses, company column).
 Before it, `v1.6.1`, revision `linkedin-contacts-00019-cs6`, 2026-12-28 19:49
