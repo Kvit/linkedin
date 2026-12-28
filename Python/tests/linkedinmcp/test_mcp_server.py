@@ -1843,9 +1843,9 @@ def test_an_email_contacts_identity_has_no_linkedin_link():
 async def test_update_contact_sets_and_clears_details(write_db):
     seed_contact(write_db, "a", next_step="Old")
     payload = await call_tool("update_contact", {
-        "doc_id": "a", "seniority": "VP", "next_step": "", "follow_up_on": "2026-09-14", "notes": "Knows Bob", "company": "Acme",
+        "doc_id": "a", "seniority": "VP", "next_step": "", "notes": "Knows Bob", "company": "Acme",
     })
-    details = {"next_step": None, "follow_up_on": "2026-09-14", "notes": "Knows Bob", "company": "Acme"}
+    details = {"next_step": None, "notes": "Knows Bob", "company": "Acme"}
     assert payload == {"ok": True, "updated": {"seniority": "VP", **details}, "cancelled": 0}
     contact = stored(write_db, "analysis", "a")
     assert {name: contact[name] for name in details} == details and contact["hand_set"] == ["seniority"]
@@ -1856,8 +1856,8 @@ async def test_update_contact_sets_and_clears_details(write_db):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("args", [
-    {"doc_id": "a", "pipeline_stage": "lead", "follow_up_on": "soon"},
-    {"doc_id": "a", "pipeline_stage": "maybe", "follow_up_on": "2026-09-14"},
+    {"doc_id": "a", "pipeline_stage": "lead", "next_step": "x" * 121},
+    {"doc_id": "a", "pipeline_stage": "maybe", "next_step": "Call"},
 ])
 async def test_update_contact_with_one_bad_value_writes_nothing(write_db, args):
     seed_contact(write_db, "a", pipeline_stage="prospect")

@@ -776,7 +776,7 @@ def test_add_person_creates_an_email_contact():
 
     doc_id = contacts.add_person(
         db, name="Debbie Fisher-Neyhard", email="DFN@Acme.com", stage="lead", company="Acme Pathology",
-        classification={"industry": "Pathology"}, details={"follow_up_on": "2026-09-14"}, now=NOW,
+        classification={"industry": "Pathology"}, details={"next_step": "Send pricing"}, now=NOW,
     )
 
     assert re.fullmatch(r"email\.debbie-fisher-neyhard-[0-9a-f]{5}", doc_id)
@@ -784,7 +784,7 @@ def test_add_person_creates_an_email_contact():
     assert (stored["firstName"], stored["lastName"], stored["email1"]) == ("Debbie", "Fisher-Neyhard", "dfn@acme.com")
     assert (stored["pipeline_stage"], stored["pipeline_reason"]) == ("lead", "set by hand")
     assert stored["hand_set"] == ["industry", "pipeline_stage"]
-    assert (stored["company"], stored["follow_up_on"]) == ("Acme Pathology", "2026-09-14")
+    assert (stored["company"], stored["next_step"]) == ("Acme Pathology", "Send pricing")
 
 
 @pytest.mark.parametrize("fields", [
@@ -803,7 +803,7 @@ def test_add_person_refuses_an_address_already_on_a_contact(fields):
 
 @pytest.mark.parametrize(("changes", "field"), [
     ({"stage": "maybe"}, "pipeline_stage"), ({"email": "ann"}, "email"), ({"name": "  "}, "name"),
-    ({"classification": {"industry": "Bakery"}}, "industry"), ({"details": {"follow_up_on": "14 Sep"}}, "follow_up_on"),
+    ({"classification": {"industry": "Bakery"}}, "industry"), ({"details": {"next_step": "x" * 121}}, "next_step"),
 ])
 def test_a_bad_value_creates_nobody(changes, field):
     db = FakeFirestore()
@@ -818,11 +818,11 @@ def test_details_are_set_and_cleared():
     db = FakeFirestore()
     seed_analysis(db, "a", firstName="Ann", next_step="Call")
 
-    contacts.update_details(db, "a", {"next_step": "", "follow_up_on": "2026-09-14", "notes": " Knows Bob\nLikes email "})
+    contacts.update_details(db, "a", {"next_step": " Send pricing ", "notes": " Knows Bob\nLikes email ", "company": ""})
 
     stored = db.collection("analysis").document("a").get().to_dict()
     assert stored == {
-        "firstName": "Ann", "next_step": None, "follow_up_on": "2026-09-14", "notes": "Knows Bob\nLikes email",
+        "firstName": "Ann", "next_step": "Send pricing", "notes": "Knows Bob\nLikes email", "company": None,
     }
     assert contacts.follow_up(stored)["source"] == "app"
     assert contacts.follow_up({"firstName": "Ann"})["source"] is None
@@ -830,12 +830,19 @@ def test_details_are_set_and_cleared():
 
 
 @pytest.mark.parametrize("day", ["2026-9-4", "20260904", "2026-02-30", "tomorrow"])
-def test_a_bad_date_changes_nothing(day):
+def test_only_a_whole_iso_date_is_a_day(day):
+    with pytest.raises(ValueError):
+        contacts.clean_day(day)
+
+
+@pytest.mark.parametrize(("field", "value"), [("next_step", "x" * 121), ("follow_up_on", "2026-09-14")])
+def test_a_note_over_120_characters_or_a_date_changes_nothing(field, value):
     db = FakeFirestore()
     seed_analysis(db, "a", notes="old")
+    assert contacts.clean_details({"next_step": f" {'x' * 120} "}) == {"next_step": "x" * 120}
 
-    with pytest.raises(ValueError, match="^follow_up_on$"):
-        contacts.update_details(db, "a", {"notes": "new", "follow_up_on": day})
+    with pytest.raises(ValueError, match=f"^{field}$"):
+        contacts.update_details(db, "a", {"notes": "new", field: value})
 
     assert db.collection("analysis").document("a").get().to_dict() == {"notes": "old"}
 

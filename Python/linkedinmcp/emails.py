@@ -5,9 +5,8 @@ Claude session drafts, and no other app touches Gmail. So nothing here
 connects to Gmail. A Claude session asks `people` whose mail to read, reads it
 with its own connector, and hands the emails to `store`.
 
-Whose mail: contacts at stage `lead`, with a follow-up date, or in the
-tracker. The user's own address on a contact is never searched and owns no
-email, since it is in all of them.
+Whose mail: contacts at stage `lead`, or in the tracker. The user's own address
+on a contact is never searched and owns no email, since it is in all of them.
 
 An email belongs to every contact whose address is in it (`contact_doc_ids`);
 `from_doc_ids` are those who own the sender's address. Both are worked out
@@ -67,7 +66,6 @@ def _in_scope(db) -> dict[str, dict]:
     found = {}
     for one in (
         FieldFilter("pipeline_stage", "==", "lead"),
-        FieldFilter("follow_up_on", ">", ""),
         FieldFilter("tracker_read_at", ">", datetime(1970, 1, 1, tzinfo=UTC)),
     ):
         for snapshot in collection.where(filter=one).select(fields).stream():

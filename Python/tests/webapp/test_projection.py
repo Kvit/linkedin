@@ -68,6 +68,19 @@ def test_load_frame_joins_names_and_never_loads_summary_or_email():
     assert frame.schema["last_sent_date"] == pl.Datetime("us", "UTC")
 
 
+def test_the_note_is_the_trackers_for_a_person_in_it_and_no_address_is_loaded():
+    db = _db()
+    analysis = db.collection("analysis")
+    analysis.document("ann").set({
+        "next_step": "Older note", "tracker": {"next_step": "Send the BAA", "emails": ["ann@tracker.example"]},
+    }, merge=True)
+    analysis.document("bob").set({"next_step": "Send pricing"}, merge=True)
+    analysis.document("cat").set({"next_step": "Older note", "tracker": {"next_step": None, "status": "To do"}}, merge=True)
+    frame = projection.load_frame(db)
+    assert {row["doc_id"]: row["next_step"] for row in frame.to_dicts()} == {"ann": "Send the BAA", "bob": "Send pricing", "cat": None}
+    assert "tracker" not in frame.columns and "ann@tracker.example" not in str(frame.to_dicts())
+
+
 def test_load_frame_reads_connection_dates_and_messages_received():
     rows = {row["doc_id"]: row for row in projection.load_frame(_db()).to_dicts()}
     assert rows["ann"]["connected_at"] == ANN_CONNECTED  # LinkedIn Helper's `connect.connectedAt`

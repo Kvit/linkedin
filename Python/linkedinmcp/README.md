@@ -519,8 +519,7 @@ Emails, calls and meetings are in the Firestore collection `communications`
 | `created_by`, `created_at` | who logged the call or the meeting |
 
 **`email_people(mailbox)`**
-Whose mail to read: contacts at stage `lead`, with a follow-up date, or in the
-tracker, each with `addresses` and `copied_through`. Your own address is never in
+Whose mail to read: contacts at stage `lead`, or in the tracker, each with `addresses` and `copied_through`. Your own address is never in
 it. `without_address` and `own_address` name the contacts to correct. You approved
 one mailbox, the `@pinnacleservice.co` account. Someone who gets a new address is
 read again from the start.
@@ -544,7 +543,7 @@ by address. Run the preview, check `matched`, `unmatched`, `conflicts` and
 the earlier one stays, and `old_address_kept` says so: remove it on the contact
 page when it is wrong. `complete=true` says that the entries are the whole
 Sheet: people no longer in it lose the copy. While someone is in the tracker,
-their next step and date are edited there.
+their follow-up note is edited there.
 
 **`add_person(name, email, stage, ...)`** **(you only)**
 A contact who is not on LinkedIn. The id starts with `email.`; such a contact
@@ -683,15 +682,15 @@ that contact again. It queues nothing itself. This is deliberately not something
 an agent can do: a stranger's message must never be able to talk an unattended
 agent into re-enabling outreach to someone you excluded.
 
-**`update_contact(doc_id, handling, industry, function, seniority, pipeline_stage, next_step, follow_up_on, notes, company)`**
+**`update_contact(doc_id, handling, industry, function, seniority, pipeline_stage, next_step, notes, company)`**
 Sets any of those fields, as the contacts webapp's dropdowns do and through the
 same code (`contacts.update_fields`); pass only the ones to change. `handling`
 takes `none`, `exclude` or `manual`, and a hold cancels the contact's open
 queue items. The other fields take the classifiers' vocabulary (any case) and
 join `hand_set`, so the classifiers keep them; a stage holds until the contact
-writes again. `next_step`, `notes` and `company` are free text, `follow_up_on` a
-date; `""` clears one. The step and the date of a person in the tracker are
-refused (`in_tracker`). Human-side for the same reason as `clear_handling`: it can lift a
+writes again. `next_step` is the follow-up note, up to 120 characters; `notes` and
+`company` are free text; `""` clears one. The follow-up note of a person in the
+tracker is refused (`in_tracker`). Human-side for the same reason as `clear_handling`: it can lift a
 hold.
 
 **`pause(until, kind='sends', reason='paused by user')`**

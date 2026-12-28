@@ -54,7 +54,7 @@ def _fill(db, now: datetime) -> None:
         db, "daniel-cho-demo", firstName="Daniel", lastName="Cho", industry="Laboratory", function="Executive",
         seniority="C-Level", pipeline_stage="lead", pipeline_reason="Asked what it costs.", email1="daniel@cholabs.example",
         company="Cho Labs", pipeline_classified_at=ago(20), next_step="Send the pricing for two payers",
-        follow_up_on=ago(-3).date().isoformat(), notes="Prefers email. Two sites, one billing team.",
+        notes="Prefers email. Two sites, one billing team.",
     )
     headline("daniel-cho-demo", "CEO at Cho Labs (made up)")
     said("daniel-cho-demo", (30, 1, "Thanks for connecting, Daniel."), (28, 0, "Likewise. What does it cost?"),

@@ -142,20 +142,29 @@ def test_the_page_shows_and_saves_the_addresses(client, db):
     assert "Not saved: that is not one email address." in page and _stored(db) == before
 
 
-def test_details_are_saved_and_done_clears_the_step_and_the_date(client, db):
-    page = _write(client, "details", next_step="Send pricing", follow_up_on="2026-09-14", notes="Knows Bob")
-    assert "Next step and notes saved." in page and 'value="Send pricing"' in page and 'value="2026-09-14"' in page
+def test_the_follow_up_note_is_saved_and_done_clears_it(client, db):
+    page = _write(client, "details", next_step="Send pricing", notes="Knows Bob")
+    assert "Follow-up and notes saved." in page and 'value="Send pricing"' in page
+    assert 'name="follow_up_on"' not in page  # no due date (the user's decision of 2026-12-28)
     page = _write(client, "done")
     stored = _stored(db)
-    assert (stored["next_step"], stored["follow_up_on"], stored["notes"]) == (None, None, "Knows Bob")
+    assert (stored["next_step"], stored["notes"]) == (None, "Knows Bob")
     assert "/done" not in page  # nothing left to finish
-    _write(client, "details", next_step="Call", follow_up_on="", notes="Knows Bob")
-    _write(client, "done", next_step="Call", follow_up_on="", notes="Moved to Ohio")  # typed, then Done
+    _write(client, "details", next_step="Call", notes="Knows Bob")
+    _write(client, "done", next_step="Call", notes="Moved to Ohio")  # typed, then Done
     assert (_stored(db)["next_step"], _stored(db)["notes"]) == (None, "Moved to Ohio")
-    _write(client, "details", next_step="", follow_up_on="", notes="")
+    _write(client, "details", next_step="", notes="")
     assert _stored(db)["notes"] is None
-    page = _write(client, "details", next_step="Call", follow_up_on="soon", notes="x")
-    assert "Not saved: the date is not a date." in page and _stored(db)["notes"] is None
+    page = _write(client, "details", next_step="x" * 121, notes="x")
+    assert "Not saved: a follow-up note has up to 120 characters." in page and _stored(db)["notes"] is None
+
+
+def test_the_list_shows_the_follow_up_note_at_once(client, db):
+    _write(client, "details", next_step="Send <pricing>", notes="")
+    page = client.get("/contacts").text
+    assert "<th>Follow-up</th>" in page and "Send &lt;pricing&gt;" in page
+    _write(client, "done")
+    assert "Send &lt;pricing&gt;" not in client.get("/contacts").text
 
 
 def test_a_person_in_the_tracker_shows_the_trackers_step(client, db):
@@ -165,9 +174,9 @@ def test_a_person_in_the_tracker_shows_the_trackers_step(client, db):
     }
     db.collection("analysis").document("ann").set({"tracker": tracker, "tracker_read_at": NOW}, merge=True)
     page = client.get("/contacts/ann").text
-    assert "Send the BAA" in page and "2026-09-14" in page and "Replied" in page and "2026-09-10 07:00" in page
+    assert "Send the BAA" in page and "2026-09-14" not in page and "Replied" in page and "2026-09-10 07:00" in page
     assert 'href="https://claude.ai/s/1"' in page
-    assert 'name="next_step"' not in page and 'name="follow_up_on"' not in page and "/done" not in page
+    assert 'name="next_step"' not in page and "/done" not in page
 
     assert "edited in the tracker" in _write(client, "details", next_step="Mine", notes="x")
     assert "notes" not in _stored(db)

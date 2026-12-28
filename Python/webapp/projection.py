@@ -4,8 +4,8 @@ Built from `analysis` (the contact universe; one row per document) joined
 with `extracted` (names, headlines, LinkedIn Helper's connection dates),
 `fetch_queue` (the service's connection dates), and `messages` with
 `communications` (the conversation on every channel), with `.select()` on
-exactly the fields below: never `summary` (up to 35 KB each), never `email*`,
-`phone*` or the tracker's copy, which holds addresses.
+exactly the fields below: never `summary` (up to 35 KB each), never `email*` or
+`phone*`. Of the tracker's copy, which holds addresses, only the note is kept.
 
 A headline is `occupation` on a profile fetched through Unipile
 (`lib.unipile.compat.to_lh_document`), else `miniProfile.headline` on a
@@ -65,6 +65,7 @@ from typing import Self
 
 import polars as pl
 
+from linkedinmcp.contacts import follow_up
 from linkedinmcp.reply_check import ANSWER_STAGES, wrote_last
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,7 @@ ANALYSIS_FIELDS = [
     "sent_total", "replied_total", "last_sent_date", "last_reply_date",
     "intro_sent_at", "handling", "hand_set", "profileUrl", "linkedin_starred",
     "reply_verdict", "reply_waiting_for", "reply_message_id", "reply_dismissed_id",
+    "next_step",
 ]
 EXTRACTED_SELECT = ["fullName", "occupation", "miniProfile", "connect"]
 #: The columns filled from outside `analysis`, null until a source has them.
@@ -98,6 +100,7 @@ SCHEMA: dict[str, pl.DataType] = {
     "last_talked_at": _DATETIME, "last_received_id": pl.String,
     "reply_verdict": pl.String, "reply_waiting_for": pl.String,
     "reply_message_id": pl.String, "reply_dismissed_id": pl.String,
+    "next_step": pl.String,
 }
 
 #: Columns a page may sort on. Anything else falls back to `activity_at`.
@@ -202,10 +205,12 @@ def load_frame(db) -> pl.DataFrame:
 
     dropped: Counter = Counter()
     rows: dict[str, dict] = {}
-    for snapshot in db.collection(ANALYSIS_COLLECTION).select(ANALYSIS_FIELDS).stream():
+    for snapshot in db.collection(ANALYSIS_COLLECTION).select([*ANALYSIS_FIELDS, "tracker"]).stream():
+        data = snapshot.to_dict() or {}
+        data["next_step"] = follow_up(data)["next_step"]
         rows[snapshot.id] = {
             "doc_id": snapshot.id,
-            **_fields(snapshot.to_dict() or {}, ANALYSIS_FIELDS, dropped),
+            **_fields(data, ANALYSIS_FIELDS, dropped),
             **dict.fromkeys(JOINED_FIELDS),
             **talk(None),
         }

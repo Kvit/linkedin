@@ -91,7 +91,7 @@ _ROW_FIELDS = (
     "firstName", "lastName", "industry", "function", "seniority",
     "pipeline_stage", "pipeline_reason", "sent_total", "replied_total",
     "last_sent_date", "last_reply_date", "handling", "profileUrl", "linkedin_starred",
-    "company", "next_step", "follow_up_on", "tracker",
+    "company", "next_step", "tracker",
 )
 
 #: What `list_contacts` asks `extracted` for: `fullName` (`_name`) and both
@@ -144,7 +144,8 @@ def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
     """The shape `list_contacts` returns per contact, and the base every
     `get_contact` row extends with a few more keys. `starred: true` is added
     only for a contact whose LinkedIn conversation is starred (`stars.py`).
-    `next_step` and `follow_up_on` are the tracker's for a person in it.
+    `next_step` is the tracker's for a person in it; `follow_up_on` is only ever
+    the tracker's.
     """
     step = follow_up(analysis)
     row = {
@@ -794,17 +795,18 @@ def address_book(db) -> dict[str, set[str]]:
     return book
 
 
-# --- next step, notes and company --------------------------------------------------
+# --- follow-up note, notes and company ---------------------------------------------
 
-#: What `update_details` writes: free text, except `follow_up_on`, a local date.
-DETAIL_FIELDS = ("next_step", "follow_up_on", "notes", "company")
+#: What `update_details` writes. `next_step` is the follow-up note.
+DETAIL_FIELDS = ("next_step", "notes", "company")
 
-#: The two details the tracker owns for a person who is in it.
-TRACKER_FIELDS = ("next_step", "follow_up_on")
+#: Characters in a follow-up note, the user's choice. One from the tracker is
+#: shown as it is.
+NOTE_MAX = 120
 
 
 class InTracker(ValueError):
-    """The person's next step and date are edited in the tracker Sheet."""
+    """The person's follow-up note is edited in the tracker Sheet."""
 
     def __init__(self, sheet_url: str | None):
         super().__init__("in_tracker")
@@ -820,17 +822,17 @@ class AddressTaken(ValueError):
 
 
 def follow_up(analysis: dict) -> dict:
-    """What to do next and when: the tracker's for a person in it, else what
-    was set here. `source` says which, `None` when there is neither."""
+    """What to do next: the tracker's step and date for a person in it, else
+    the note set here. `source` says which, `None` when there is neither."""
     tracker = analysis.get("tracker")
     if tracker:
         return {
             "next_step": tracker.get("next_step"), "follow_up_on": tracker.get("follow_up_on"), "source": "tracker",
             "status": tracker.get("status"), "read_at": analysis.get("tracker_read_at"), "sheet_url": tracker.get("sheet_url"),
         }
-    step, day = analysis.get("next_step"), analysis.get("follow_up_on")
+    note = analysis.get("next_step")
     return {
-        "next_step": step, "follow_up_on": day, "source": "app" if step or day else None,
+        "next_step": note, "follow_up_on": None, "source": "app" if note else None,
         "status": None, "read_at": None, "sheet_url": None,
     }
 
@@ -845,22 +847,18 @@ def clean_day(value: str | None) -> str | None:
 
 def clean_details(values: dict[str, str]) -> dict[str, str | None]:
     """`values` as they are stored, an empty one as `None`. Raises
-    `ValueError` naming the field that is unknown or holds a bad date."""
-    update = {}
-    for name, value in values.items():
-        if name not in DETAIL_FIELDS:
+    `ValueError` naming a field that is unknown, or a note that is too long."""
+    update = {name: (value or "").strip() or None for name, value in values.items()}
+    for name, value in update.items():
+        if name not in DETAIL_FIELDS or (name == "next_step" and len(value or "") > NOTE_MAX):
             raise ValueError(name)
-        try:
-            update[name] = clean_day(value) if name == "follow_up_on" else (value or "").strip() or None
-        except ValueError:
-            raise ValueError(name) from None
     return update
 
 
 def update_details(db, doc_id: str, values: dict[str, str]) -> dict | None:
     """Write some of `DETAIL_FIELDS`; `""` clears one. Returns what was
     written, or `None` when there is no such contact. Raises `ValueError`
-    (`clean_details`), or `InTracker` for a step or a date the tracker owns,
+    (`clean_details`), or `InTracker` for the note of a person in the tracker,
     before any write."""
     update = clean_details(values)
     reference = db.collection(ANALYSIS_COLLECTION).document(doc_id)
@@ -868,7 +866,7 @@ def update_details(db, doc_id: str, values: dict[str, str]) -> dict | None:
     if not snapshot.exists:
         return None
     tracker = (snapshot.to_dict() or {}).get("tracker")
-    if tracker and any(name in update for name in TRACKER_FIELDS):
+    if tracker and "next_step" in update:
         raise InTracker(tracker.get("sheet_url"))
     reference.set(update, merge=True)
     return update

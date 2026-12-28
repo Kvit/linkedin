@@ -645,7 +645,7 @@ def get_conversation(doc_id: str) -> dict[str, Any]:
 @mcp.tool
 def email_people(mailbox: str) -> dict[str, Any]:
     """Whose emails to read in Gmail, before `store_emails` stores copies of
-    them: contacts at stage `lead`, with a follow-up date, or in the tracker.
+    them: contacts at stage `lead`, or in the tracker.
     `mailbox` is the address of the Gmail account you read: the user's
     `@pinnacleservice.co` account, the only one they approved. When several
     Gmail accounts are connected, find that one first; another only when the
@@ -1683,7 +1683,6 @@ def update_contact(
     seniority: str | None = None,
     pipeline_stage: str | None = None,
     next_step: str | None = None,
-    follow_up_on: str | None = None,
     notes: str | None = None,
     company: str | None = None,
 ) -> dict[str, Any]:
@@ -1697,15 +1696,17 @@ def update_contact(
       the classifiers' vocabulary, any case (a refusal lists them). Each is
       marked set by hand (`hand_set`), so the classifiers keep it; a stage
       holds until the contact writes again.
-    - `next_step`, `notes`, `company`: free text; `follow_up_on`: a date,
-      `YYYY-MM-DD`. `""` clears one. `notes` replaces the notes: read them with
-      `get_contact` first to add to them.
+    - `next_step`: the follow-up note, what to do next in up to 120
+      characters; the Contacts list shows it.
+    - `notes`, `company`: free text. `""` clears one, or the follow-up note.
+      `notes` replaces the notes: read them with `get_contact` first to add to
+      them.
 
     Returns `{"ok": true, "updated": {field: value}, "cancelled": <items>}`.
     Refuses, writing nothing, with `{"ok": false, "reason": "invalid",
-    "field", "allowed"}` for a value outside the vocabulary, a bad date or no
-    field given; `{"ok": false, "reason": "in_tracker", "sheet_url"}` for the
-    step or the date of a person in the tracker, who is edited there; and
+    "field", "allowed"}` for a value outside the vocabulary, a note that is too
+    long or no field given; `{"ok": false, "reason": "in_tracker", "sheet_url"}` for the
+    follow-up note of a person in the tracker, who is edited there; and
     `{"ok": false, "reason": "not_found"}` for no such contact.
     """
     given = {
@@ -1721,7 +1722,7 @@ def update_contact(
         if match is None:
             return {"ok": False, "reason": "invalid", "field": name, "allowed": list(allowed[name])}
         values[name] = match
-    texts = {"next_step": next_step, "follow_up_on": follow_up_on, "notes": notes, "company": company}
+    texts = {"next_step": next_step, "notes": notes, "company": company}
     details = {name: value for name, value in texts.items() if value is not None}
     if not values and not details:
         return {"ok": False, "reason": "invalid", "field": None, "allowed": [*allowed, *contacts.DETAIL_FIELDS]}
@@ -1735,7 +1736,7 @@ def update_contact(
         except contacts.InTracker as error:
             return {
                 "ok": False, "reason": "in_tracker", "sheet_url": error.sheet_url,
-                "detail": "Their next step and date are edited in the tracker Sheet.",
+                "detail": "Their follow-up note is edited in the tracker Sheet.",
             }
         except ValueError as error:
             return _bad_field(error)
@@ -1753,7 +1754,7 @@ def update_contact(
 
 #: What each field that is not free text must be, for a refusal.
 _FIELD_RULES = {
-    "follow_up_on": "A date, YYYY-MM-DD.", "date": "A date, YYYY-MM-DD, today or earlier.", "email": "One email address.",
+    "next_step": f"Up to {contacts.NOTE_MAX} characters.", "date": "A date, YYYY-MM-DD, today or earlier.", "email": "One email address.",
     "channel": f"One of {', '.join(contacts.LOGGED_CHANNELS)}.",
 }
 
@@ -1780,7 +1781,7 @@ def _vocabulary(values: dict[str, str | None]) -> dict[str, str]:
 def add_person(
     name: str, email: str, stage: str, company: str | None = None, industry: str | None = None,
     function: str | None = None, seniority: str | None = None, next_step: str | None = None,
-    follow_up_on: str | None = None, notes: str | None = None,
+    notes: str | None = None,
 ) -> dict[str, Any]:
     """HUMAN-SIDE: call only at the direction of the person driving this
     session. Add a contact who is not on LinkedIn, or whose LinkedIn profile
@@ -1788,14 +1789,15 @@ def add_person(
     are not a LinkedIn contact already.
 
     `stage`, `industry`, `function` and `seniority` take the values of
-    `update_contact` and count as set by hand; `follow_up_on` is `YYYY-MM-DD`.
+    `update_contact` and count as set by hand; `next_step` is the follow-up
+    note, up to 120 characters.
 
     Returns `{"ok": true, "doc_id"}`; the id starts with `email.`, and such a
     contact cannot get a LinkedIn message. Refuses, creating nothing:
     `address_taken` with the `doc_ids` who have the address, `invalid` with
     the `field`.
     """
-    details = {"next_step": next_step, "follow_up_on": follow_up_on, "notes": notes}
+    details = {"next_step": next_step, "notes": notes}
     db = clients.firestore_client()
     try:
         chosen = _vocabulary({"industry": industry, "function": function, "seniority": seniority, "pipeline_stage": stage})

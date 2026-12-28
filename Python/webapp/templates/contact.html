@@ -15,26 +15,24 @@
 {% set base = "/contacts/" ~ contact.doc_id|urlencode %}
 {% set in_tracker = follow_up.source == "tracker" %}
 <section class="side-form" aria-labelledby="next-title">
-  <h2 id="next-title">Next step</h2>
+  <h2 id="next-title">Follow-up</h2>
   {% if in_tracker %}
   <p class="next-step">{{ follow_up.next_step or "None in the tracker" }}</p>
   <dl class="detail facts">
-    <dt>Follow up</dt><dd>{{ follow_up.follow_up_on or "" }}</dd>
     <dt>Tracker status</dt><dd>{{ follow_up.status or "" }}</dd>
     <dt>Tracker read</dt><dd>{{ follow_up.read_at|local(tz) }}</dd>
   </dl>
-  <p class="hint">The step and the date are edited in the tracker
+  <p class="hint">The note is edited in the tracker
     {%- if follow_up.sheet_url and follow_up.sheet_url.startswith("https://") %}: <a href="{{ follow_up.sheet_url }}" target="_blank" rel="noopener noreferrer">open the Sheet</a>{% endif %}.</p>
   {% endif %}
   <form method="post" action="{{ base }}/details">
     {% if not in_tracker %}
-    <label>What to do next <input type="text" name="next_step" value="{{ follow_up.next_step or "" }}"></label>
-    <label>Follow up on <input type="date" name="follow_up_on" value="{{ follow_up.follow_up_on or "" }}"></label>
+    <label>What to do next, up to {{ note_max }} characters <input type="text" name="next_step" maxlength="{{ note_max }}" value="{{ follow_up.next_step or "" }}"></label>
     {% endif %}
     <label>Notes <textarea name="notes" rows="4">{{ contact.notes or "" }}</textarea></label>
     <div class="side-bar">
       <button type="submit">{{ "Save notes" if in_tracker else "Save" }}</button>
-      {% if follow_up.source == "app" %}<button type="submit" class="success" formaction="{{ base }}/done" title="Clear the step and its date; the notes are saved">Done</button>{% endif %}
+      {% if follow_up.source == "app" %}<button type="submit" class="success" formaction="{{ base }}/done" title="Clear the follow-up note; the notes are saved">Done</button>{% endif %}
     </div>
   </form>
 </section>

@@ -21,8 +21,8 @@ Plan and stages: `docs/superpowers/plans/2026-09-16-contacts-webapp.md`.
 | Screen | Path | Shows |
 |---|---|---|
 | Home | `/` | Total contacts; counts by industry, stage and handling (`none` = unset), each count a link to the Contacts list with that filter applied; the **Get New Contacts** and **Sync Messages** buttons with a panel of their progress and results |
-| Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name, company or headline |
-| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the next step with its date, and notes; the company and the email addresses; the conversation on every channel as one thread, your messages on the right and theirs on the left, a divider for each day, with buttons to show one channel, and a form to log a call or a meeting; queued messages; the profile summary. **Approve** stores the message for a later send |
+| Contacts | `/contacts` | Every contact, 100 a page: filter, click a column heading to sort, search by name, company or headline; the **Follow-up** column shows what to do next |
+| Contact | `/contacts/{doc_id}` | One contact: handling, industry, function, seniority and stage as dropdowns that save at once, the dates beside them; a box to write a message, with **Expand with AI** and **Send**; the follow-up note, and notes; the company and the email addresses; the conversation on every channel as one thread, your messages on the right and theirs on the left, a divider for each day, with buttons to show one channel, and a form to log a call or a meeting; queued messages; the profile summary. **Approve** stores the message for a later send |
 | Suggested | `/suggested?show=both\|drafts\|queue` | **Both** (the default), **Drafts** or **Queue**: every `outreach_queue` item in `pending` or `approved` (any kind: reply, follow_up, intro, manual), newest first, then every draft on an `activity` record, newest activity first. **Send approved (N)**, N the approved items, starts `send_messages` with `include_manual: true`: every due approved item, one a minute, at most 50; its progress shows on Home |
 | Suggested message | `/suggested/{doc_id}` | A queued message, editable, with **Reject**, **Approve** and **Send**; the draft with **Save**, **Clear**, **Rework with AI**, **Approve** and **Send**; what they did and the conversation. Opens without an `activity` record when a message is queued for them |
 | Documents | `/documents` | The files in `gs://rr-recovr-public/marketing/`, newest first: type, size, date, the main link with **Copy**, counted opens, number of sublinks, last open |
@@ -109,10 +109,12 @@ from a Claude session that you ask to copy them: this app has no access to
 Gmail, and the line under the heading says how far the copy goes. **Log a call
 or a meeting** adds your note; **Remove** deletes it again.
 
-**Next step.** What to do next, on which day, and notes. **Done** clears the
-step and the day, and saves the notes. For a person in the tracker Sheet the step and
-the day come from the tracker and are edited there; the page shows them, the
-time they were read and a link to the Sheet.
+**Follow-up.** What to do next, in up to 120 characters; the Contacts list shows
+it. **Done** clears it and saves the notes under it. For a person in the tracker
+Sheet the note comes from the tracker, at any length, and is edited there; the
+page shows the time it was read and a link to the Sheet. To get suggestions, ask
+a Claude session to suggest follow-up notes: it saves them with `update_contact`
+after your yes.
 
 **Company and email.** Two addresses that you can correct here, and the
 tracker's. They decide which emails belong to the contact: after a change the

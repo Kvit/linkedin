@@ -122,13 +122,13 @@ SYNC_NOTES = {
 
 #: The lines the forms below leave, by the code in their redirect's `note`.
 NOTES = {
-    "details": "Next step and notes saved.",
-    "done": "Done: the next step and its date are cleared.",
+    "details": "Follow-up and notes saved.",
+    "done": "Done: the follow-up note is cleared.",
     "identity": "Company and addresses saved.",
     "logged": "Added to the conversation.",
     "removed": "Removed from the conversation.",
-    "in_tracker": "Not saved: the next step and the date of this person are edited in the tracker Sheet.",
-    "bad_day": "Not saved: the date is not a date.",
+    "in_tracker": "Not saved: the follow-up note of this person is edited in the tracker Sheet.",
+    "note_too_long": f"Not saved: a follow-up note has up to {reads.NOTE_MAX} characters.",
     "bad_address": "Not saved: that is not one email address.",
     "log_channel": "Not added: choose a call or a meeting.",
     "log_date": "Not added: the date is not a date, or it is after today.",
@@ -234,7 +234,7 @@ def render_contact(request: Request, doc_id: str, *, notice: str = "", compose: 
         request, "contact.html",
         render.page_context(
             request, contact=contact, **conversation_context(db, doc_id, tz),
-            follow_up=reads.follow_up(stored), own_addresses=own, on_linkedin=on_linkedin(doc_id),
+            follow_up=reads.follow_up(stored), note_max=reads.NOTE_MAX, own_addresses=own, on_linkedin=on_linkedin(doc_id),
             tracker_addresses=sorted(addresses - {reads.clean_address(value) for value in own.values()}),
             has_address=bool(addresses), copied_through=emails.copied_through(stored),
             today=clock.utcnow().astimezone(ZoneInfo(tz)).date().isoformat(),
@@ -317,26 +317,26 @@ def _save_details(request: Request, doc_id: str, values: dict[str, str], note: s
     except reads.InTracker:
         return _back(doc_id, note="in_tracker")
     except ValueError:
-        return _back(doc_id, note="bad_day")
+        return _back(doc_id, note="note_too_long")
     if written is None:
         raise HTTPException(status_code=404, detail="No such contact.")
+    if "next_step" in written:
+        request.app.state.contacts.patch(doc_id, next_step=written["next_step"])
     return _back(doc_id, note=note)
 
 
 @router.post("/contacts/{doc_id}/details")
 def save_details(request: Request, doc_id: str, form: Posted):
-    """The next step, its date and the notes; an empty one is cleared. The
-    page of a person in the tracker posts the notes alone."""
-    return _save_details(
-        request, doc_id, {name: form[name] for name in ("next_step", "follow_up_on", "notes") if name in form}, "details",
-    )
+    """The follow-up note and the notes; an empty one is cleared. The page of
+    a person in the tracker posts the notes alone."""
+    return _save_details(request, doc_id, {name: form[name] for name in ("next_step", "notes") if name in form}, "details")
 
 
 @router.post("/contacts/{doc_id}/done")
 def finish_step(request: Request, doc_id: str, form: Posted):
-    """Clear the next step and its date, and save the notes as they are typed."""
+    """Clear the follow-up note, and save the notes as they are typed."""
     notes = {"notes": form["notes"]} if "notes" in form else {}
-    return _save_details(request, doc_id, {"next_step": "", "follow_up_on": "", **notes}, "done")
+    return _save_details(request, doc_id, {"next_step": "", **notes}, "done")
 
 
 @router.post("/contacts/{doc_id}/identity")

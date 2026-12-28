@@ -57,7 +57,7 @@
 <div class="table-scroll">
 <table class="list" data-selected-key="contacts:selected">
   <thead><tr>
-    {{ th("name", "Name") }}<th></th>{% if answers %}<th>Waiting for</th><th></th>{% endif %}{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
+    {{ th("name", "Name") }}<th></th><th>Follow-up</th>{% if answers %}<th>Waiting for</th><th></th>{% endif %}{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
     {{ th("seniority", "Seniority") }}{{ th("pipeline_stage", "Stage") }}{{ th("handling", "Handling") }}
     {{ th("sent_total", "Sent", "num") }}{{ th("replied_total", "Replied", "num") }}{{ th("connected_at", "Connected") }}
     {{ th("last_sent_date", "LinkedIn last sent", "dates") }}{{ th("last_reply_date", "LinkedIn last reply", "dates") }}{{ th("headline", "Headline") }}
@@ -67,6 +67,7 @@
     <tr data-row="{{ row.doc_id }}">
       <td><a href="/contacts/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name or row.doc_id }}</a></td>
       <td>{% set linkedin = profile_url(row.doc_id, row.profileUrl) %}{% if linkedin %}<a href="{{ linkedin }}" target="_blank" rel="noopener" title="Open on LinkedIn">in</a>{% endif %}</td>
+      <td class="wrap">{{ row.next_step or "" }}</td>
       {% if answers %}
       <td class="wrap">{{ reply_text(row) }}</td>
       <td>{% if row.reply != "dismissed" %}<form method="post" action="/contacts/{{ row.doc_id|urlencode }}/dismiss" class="inline">

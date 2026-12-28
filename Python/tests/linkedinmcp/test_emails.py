@@ -49,17 +49,16 @@ def stored_texts(db, doc_id):
 # --- whose mail may be read ---------------------------------------------------------
 
 
-def test_only_leads_dated_and_tracker_people_are_listed(db):
+def test_only_leads_and_tracker_people_are_listed(db):
     seed_lead(db, "ann", email1="Ann@X.com", email2="ann@home.com")
     seed_contact(db, "bob", firstName="Bob", pipeline_stage="prospect", email1="bob@x.com")
-    seed_contact(db, "cat", firstName="Cat", pipeline_stage="prospect", email1="cat@x.com", follow_up_on="2026-10-01")
     seed_contact(db, "dan", firstName="Dan", pipeline_stage="reject", tracker={"emails": ["dan@x.com"]}, tracker_read_at=NOW)
     seed_lead(db, "eve")
 
     found = emails.people(db, mailbox=ME)
 
     assert [(row["doc_id"], row["name"], row["addresses"]) for row in found["people"]] == [
-        ("ann", "Ann", ["ann@home.com", "ann@x.com"]), ("cat", "Cat", ["cat@x.com"]), ("dan", "Dan", ["dan@x.com"]),
+        ("ann", "Ann", ["ann@home.com", "ann@x.com"]), ("dan", "Dan", ["dan@x.com"]),
     ]
     assert (found["without_address"], found["own_address"]) == (["Eve"], [])
 
