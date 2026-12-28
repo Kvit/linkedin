@@ -2,9 +2,10 @@
 
 Built from `analysis` (the contact universe; one row per document) joined
 with `extracted` (names, headlines, LinkedIn Helper's connection dates),
-`fetch_queue` (the service's connection dates) and `messages` (what each
-contact wrote to us), with `.select()` on exactly the fields below: never
-`summary` (up to 35 KB each), never `email*` or `phone*`.
+`fetch_queue` (the service's connection dates), and `messages` with
+`communications` (the conversation on every channel), with `.select()` on
+exactly the fields below: never `summary` (up to 35 KB each), never `email*`,
+`phone*` or the tracker's copy, which holds addresses.
 
 A headline is `occupation` on a profile fetched through Unipile
 (`lib.unipile.compat.to_lh_document`), else `miniProfile.headline` on a
@@ -28,11 +29,14 @@ a `replied_total` of 0 on 2026-09-16, most of them people who wrote first.
 `sent_total` needs no such care: the contacts with one above 0 are exactly
 the 1,985 with a stored outbound message.
 
-`needs_answer` is true when the contact wrote last: their newest readable
-message (`last_received_at`, `build_transcripts`' `newest_inbound_date`)
-is newer than our newest readable one, or we never wrote. Both sides are
-read from the same `messages` stream, not from `last_sent_date`, which
-also counts a system event or a deleted message.
+`needs_answer` is true when the contact wrote last, on any channel: their
+newest readable message or email (`last_received_at`, `build_transcripts`'
+`newest_inbound_date`) is newer than our newest message, email, call or
+meeting (`newest_outbound_date`), or we never wrote. Neither is read from
+`last_sent_date`, which also counts a system event or a deleted message.
+
+`last_talked_at` is the newest email, call or meeting, whoever wrote it. It
+counts in `activity_at`, so the list puts a contact we only email in its place.
 
 About 65,000 document reads and 14 to 17 seconds a build (measured
 2026-09-16), so it is built at startup and rebuilt only when asked (the
@@ -66,10 +70,9 @@ logger = logging.getLogger(__name__)
 ANALYSIS_COLLECTION = "analysis"
 EXTRACTED_COLLECTION = "extracted"
 FETCH_COLLECTION = "fetch_queue"
-MESSAGES_COLLECTION = "messages"
 
 ANALYSIS_FIELDS = [
-    "firstName", "lastName", "industry", "function", "seniority",
+    "firstName", "lastName", "company", "industry", "function", "seniority",
     "pipeline_stage", "pipeline_reason", "pipeline_classified_at",
     "sent_total", "replied_total", "last_sent_date", "last_reply_date",
     "intro_sent_at", "handling", "hand_set", "profileUrl", "linkedin_starred",
@@ -82,18 +85,19 @@ _DATETIME = pl.Datetime("us", "UTC")
 _TEXT_LIST = pl.List(pl.String)
 SCHEMA: dict[str, pl.DataType] = {
     "doc_id": pl.String,
-    "firstName": pl.String, "lastName": pl.String, "fullName": pl.String, "headline": pl.String,
+    "firstName": pl.String, "lastName": pl.String, "fullName": pl.String, "headline": pl.String, "company": pl.String,
     "industry": pl.String, "function": pl.String, "seniority": pl.String,
     "pipeline_stage": pl.String, "pipeline_reason": pl.String, "pipeline_classified_at": _DATETIME,
     "sent_total": pl.Int64, "replied_total": pl.Int64,
     "last_sent_date": _DATETIME, "last_reply_date": _DATETIME, "intro_sent_at": _DATETIME,
     "handling": pl.String, "hand_set": _TEXT_LIST, "profileUrl": pl.String, "linkedin_starred": pl.Boolean,
     "connected_at": _DATETIME, "inbound_total": pl.Int64, "last_received_at": _DATETIME, "needs_answer": pl.Boolean,
+    "last_talked_at": _DATETIME,
 }
 
 #: Columns a page may sort on. Anything else falls back to `activity_at`.
 SORTABLE = (
-    "name", "headline", "industry", "function", "seniority", "pipeline_stage", "handling",
+    "name", "company", "headline", "industry", "function", "seniority", "pipeline_stage", "handling",
     "sent_total", "replied_total", "connected_at", "last_sent_date", "last_reply_date", "activity_at",
     "last_received_at",
 )
@@ -168,31 +172,22 @@ def _epoch_ms(value):
     return value
 
 
-def _newest_outbound(documents) -> dict[str, datetime]:
-    """Each contact's newest readable message from us. Readable is
-    `pipeline.build_transcripts`' rule, repeated because that function
-    returns only the newest message from them: a contact, a timestamp, not
-    an event, not deleted, some text."""
-    newest: dict[str, datetime] = {}
-    for document in documents:
-        body = document.to_dict() or {}
-        contact, timestamp = body.get("contact_doc_id"), body.get("timestamp")
-        if (
-            body.get("is_sender") != 1
-            or not contact
-            or timestamp is None
-            or body.get("is_event") == 1
-            or body.get("deleted") == 1
-            or not (body.get("text") or "").strip()
-        ):
-            continue
-        if contact not in newest or timestamp > newest[contact]:
-            newest[contact] = timestamp
-    return newest
+def talk(entry: dict | None) -> dict:
+    """The columns that come from a contact's conversation, one value of
+    `pipeline.load_transcripts`, or `None` for no conversation."""
+    if entry is None:
+        return {"inbound_total": 0, "last_received_at": None, "last_talked_at": None, "needs_answer": False}
+    received, sent = entry["newest_inbound_date"], entry["newest_outbound_date"]
+    return {
+        "inbound_total": entry["inbound_total"],
+        "last_received_at": received,
+        "last_talked_at": max((item["timestamp"] for item in entry["entries"] if item["channel"] != "linkedin"), default=None),
+        "needs_answer": received is not None and (sent is None or received > sent),
+    }
 
 
 def load_frame(db) -> pl.DataFrame:
-    """Stream the four collections and build the frame."""
+    """Stream the five collections and build the frame."""
     import pipeline  # about 0.8 s, once per process, as `linkedinmcp.contacts.get_conversation` imports it
 
     dropped: Counter = Counter()
@@ -202,9 +197,7 @@ def load_frame(db) -> pl.DataFrame:
             "doc_id": snapshot.id,
             **_fields(snapshot.to_dict() or {}, ANALYSIS_FIELDS, dropped),
             **dict.fromkeys(JOINED_FIELDS),
-            "inbound_total": 0,
-            "last_received_at": None,
-            "needs_answer": False,
+            **talk(None),
         }
     for snapshot in db.collection(EXTRACTED_COLLECTION).select(EXTRACTED_SELECT).stream():
         row = rows.get(snapshot.id)
@@ -225,19 +218,9 @@ def load_frame(db) -> pl.DataFrame:
         queued = _fields(snapshot.to_dict() or {}, ["connected_at"], dropped)
         if queued["connected_at"] is not None:
             row.update(queued)
-    documents = pipeline.load_messages(db.collection(MESSAGES_COLLECTION))
-    transcripts = pipeline.build_transcripts(documents)
-    newest_sent = _newest_outbound(documents)
-    for doc_id, entry in transcripts.items():
-        row = rows.get(doc_id)
-        if row is None:
-            continue
-        received, sent = entry["newest_inbound_date"], newest_sent.get(doc_id)
-        row.update(
-            inbound_total=entry["inbound_total"],
-            last_received_at=received,
-            needs_answer=received is not None and (sent is None or received > sent),
-        )
+    for doc_id, entry in pipeline.load_transcripts(db).items():
+        if doc_id in rows:
+            rows[doc_id].update(talk(entry))
     if dropped:
         logger.warning("dropped values of the wrong type, by field: %s", dict(dropped))
     return _derive(pl.from_dicts(list(rows.values()), schema=SCHEMA))
@@ -245,16 +228,17 @@ def load_frame(db) -> pl.DataFrame:
 
 def _derive(frame: pl.DataFrame) -> pl.DataFrame:
     """`name` (`firstName` + `lastName`, else `fullName`, the rule of
-    `linkedinmcp.contacts._name`) and `activity_at` (the later of the two
-    dates, the sort `lib.contacts.activity_key` uses). `concat_str` yields null
-    on any null input, so both parts are filled."""
+    `linkedinmcp.contacts._name`) and `activity_at` (the latest of the two
+    LinkedIn dates, the sort `lib.contacts.activity_key` uses, and the newest
+    email, call or meeting). `concat_str` yields null on any null input, so
+    both parts are filled."""
     joined = pl.concat_str(
         [pl.col("firstName").fill_null("").str.strip_chars(), pl.col("lastName").fill_null("").str.strip_chars()],
         separator=" ",
     ).str.strip_chars()
     return frame.with_columns(
         name=pl.when(joined != "").then(joined).otherwise(pl.col("fullName")),
-        activity_at=pl.max_horizontal("last_reply_date", "last_sent_date"),
+        activity_at=pl.max_horizontal("last_reply_date", "last_sent_date", "last_talked_at"),
     )
 
 
@@ -385,8 +369,10 @@ def query(
     needle = q.strip().lower()
     if needle:
         found = found.filter(
-            pl.col("name").fill_null("").str.to_lowercase().str.contains(needle, literal=True)
-            | pl.col("headline").fill_null("").str.to_lowercase().str.contains(needle, literal=True)
+            pl.any_horizontal(
+                pl.col(column).fill_null("").str.to_lowercase().str.contains(needle, literal=True)
+                for column in ("name", "company", "headline")
+            )
         )
     column = sort if sort in SORTABLE else "activity_at"
     found = found.sort([column, "doc_id"], descending=[descending, False], nulls_last=True)
@@ -417,11 +403,12 @@ class Contacts:
         """Give one contact's row the values the webapp just wrote, so lists
         and counts show an edit without a rebuild. The row is replaced whole
         (a list value such as `hand_set` cannot be set through `pl.lit`); row
-        order does not matter, every query sorts. A contact the frame does
-        not hold yet waits for the next Refresh."""
+        order does not matter, every query sorts. `name` and `activity_at` are
+        worked out again. A contact the frame does not hold yet waits for the
+        next Refresh."""
         with self._lock:
             row = contact_row(self.frame, doc_id)
             if row is None:
                 return
             others = self.frame.filter(pl.col("doc_id") != doc_id)
-            self.frame = pl.concat([others, pl.from_dicts([row | fields], schema=self.frame.schema)])
+            self.frame = pl.concat([others, _derive(pl.from_dicts([row | fields], schema=self.frame.schema))])

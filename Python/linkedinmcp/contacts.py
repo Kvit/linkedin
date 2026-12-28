@@ -647,13 +647,15 @@ LOGGED_CHANNELS = ("call", "meeting")
 def log_communication(
     db, doc_id: str, channel: str, day: date, note: str, *, created_by: str, tz: str, now: datetime,
 ) -> str | None:
-    """Add a call or a meeting to the contact's conversation, at noon of its
-    day in `tz`, and return its id, or `None` when there is no such contact.
+    """Add a call or a meeting to the contact's conversation and return its id,
+    or `None` when there is no such contact. It is stored at noon of its day in
+    `tz`, one of today at `now`: noon could come before a message it answers.
     Raises `ValueError` naming a bad field: another channel, a day after today,
     or an empty note."""
     if channel not in LOGGED_CHANNELS:
         raise ValueError("channel")
-    if day > now.astimezone(ZoneInfo(tz)).date():
+    today = now.astimezone(ZoneInfo(tz)).date()
+    if day > today:
         raise ValueError("date")
     if not note.strip():
         raise ValueError("note")
@@ -662,7 +664,7 @@ def log_communication(
     entry_id = f"log.{uuid.uuid4().hex}"
     noon = datetime(day.year, day.month, day.day, 12, tzinfo=ZoneInfo(tz)).astimezone(UTC)
     db.collection(COMMUNICATIONS_COLLECTION).document(entry_id).create({
-        "channel": channel, "contact_doc_ids": [doc_id], "is_sender": None, "timestamp": noon, "text": note.strip(),
+        "channel": channel, "contact_doc_ids": [doc_id], "is_sender": None, "timestamp": now if day == today else noon, "text": note.strip(),
         "created_by": created_by, "created_at": now,
     })
     return entry_id

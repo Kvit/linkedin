@@ -98,6 +98,58 @@ def test_needs_answer_is_who_wrote_last_by_readable_messages():
     assert page["doc_id"].to_list() == ["eve", "dee"] and total == 2  # prospect, and no stage
 
 
+def _other(db, entry_id, contact, day, *, channel="email", wrote=False, is_sender=0):
+    """An email, a call or a meeting of `contact`; `wrote` when it is an email from them."""
+    db.collection("communications").document(entry_id).set({
+        "channel": channel, "contact_doc_ids": [contact], "from_doc_ids": [contact] if wrote else [],
+        "is_sender": is_sender if channel == "email" else None, "timestamp": _when(day), "text": "Hello",
+    })
+
+
+def _row(db, doc_id):
+    return projection.contact_row(projection.load_frame(db), doc_id)
+
+
+def test_an_answer_by_email_ends_need_my_answer():
+    db = _db()
+    assert _row(db, "ann")["needs_answer"] is True
+    _other(db, "mail.1", "ann", 4, is_sender=1)
+    assert _row(db, "ann")["needs_answer"] is False
+
+
+def test_an_email_from_them_starts_it():
+    db = _db()
+    _other(db, "mail.1", "bob", 1, wrote=True)
+    assert _row(db, "bob")["needs_answer"] is False  # before our message
+    _other(db, "mail.2", "bob", 5, wrote=True)
+    row = _row(db, "bob")
+    assert (row["needs_answer"], row["inbound_total"], row["last_received_at"]) == (True, 2, _when(5))
+    _other(db, "mail.3", "cat", 6)  # somebody else wrote it, with Cat in copy
+    assert _row(db, "cat")["needs_answer"] is False
+
+
+def test_a_logged_call_after_their_message_ends_it():
+    db = _db()
+    _other(db, "log.1", "ann", 4, channel="call")
+    assert _row(db, "ann")["needs_answer"] is False
+
+
+def test_an_email_or_a_call_moves_a_contact_up_the_list():
+    db = _db()
+    _other(db, "log.1", "cat", 9, channel="call")
+    page, _total = projection.query(projection.load_frame(db))
+    assert page["doc_id"].to_list() == ["cat", "ann", "bob"]
+
+
+def test_a_patched_row_keeps_what_was_not_patched_and_works_out_its_dates():
+    db = _db()
+    contacts = projection.Contacts(lambda: db)
+    contacts.rebuild()
+    contacts.patch("bob", company="Acme", last_talked_at=_when(8))
+    row = projection.contact_row(contacts.frame, "bob")
+    assert (row["name"], row["company"], row["activity_at"]) == ("Bob Ray", "Acme", _when(8))
+
+
 def test_a_wrong_typed_value_is_dropped_not_fatal():
     """Notebooks write `analysis` too: a string date, a float count or a NaN
     name must not stop the whole frame from building."""

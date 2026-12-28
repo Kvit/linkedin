@@ -485,7 +485,7 @@ def send_now(
     db.collection(ANALYSIS_COLLECTION).document(doc_id).set(
         {"last_sent_date": now, "sent_total": sent_total}, merge=True)
     app.state.contacts.patch(doc_id, last_sent_date=now,
-                             sent_total=sent_total, activity_at=now, needs_answer=False)
+                             sent_total=sent_total, needs_answer=False)
     logger.info("sent %s to %s as %s", queue_id, doc_id, message_id)
     return Outcome(sent_at=now)
 

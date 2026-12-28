@@ -321,12 +321,15 @@ def save_identity(request: Request, doc_id: str, form: Posted):
         emails.set_addresses(db, doc_id, first, second)
     except ValueError:
         return _back(doc_id, note="bad_address")
+    _patch_talk(request, db, doc_id)
     if "company" in form:
-        written = reads.update_details(db, doc_id, {"company": form["company"]})
-        request.app.state.contacts.patch(
-            doc_id, **{key: value for key, value in (written or {}).items() if key in projection.SCHEMA},
-        )
+        request.app.state.contacts.patch(doc_id, **(reads.update_details(db, doc_id, {"company": form["company"]}) or {}))
     return _back(doc_id, note="identity")
+
+
+def _patch_talk(request: Request, db, doc_id: str) -> None:
+    """Let the list and Need my answer follow this contact's conversation now."""
+    request.app.state.contacts.patch(doc_id, **projection.talk(pipeline.load_transcripts(db, [doc_id]).get(doc_id)))
 
 
 @router.post("/contacts/{doc_id}/log")
@@ -336,20 +339,25 @@ def log_entry(request: Request, doc_id: str, form: Posted):
         day = date.fromisoformat(form.get("date", ""))
     except ValueError:
         return _back(doc_id, note="log_date")
+    db = clients.firestore_client()
     try:
         entry_id = reads.log_communication(
-            clients.firestore_client(), doc_id, form.get("channel", ""), day, form.get("note", ""),
+            db, doc_id, form.get("channel", ""), day, form.get("note", ""),
             created_by="webapp", tz=request.app.state.outreach.tz, now=clock.utcnow(),
         )
     except ValueError as error:
         return _back(doc_id, note=f"log_{error}")
     if entry_id is None:
         raise HTTPException(status_code=404, detail="No such contact.")
+    _patch_talk(request, db, doc_id)
     return _back(doc_id, note="logged")
 
 
 @router.post("/contacts/{doc_id}/log/{entry_id}/remove")
 def remove_entry(request: Request, doc_id: str, entry_id: str):
     """Delete a call or a meeting. An email cannot be removed here."""
-    removed = reads.remove_logged(clients.firestore_client(), doc_id, entry_id)
+    db = clients.firestore_client()
+    removed = reads.remove_logged(db, doc_id, entry_id)
+    if removed:
+        _patch_talk(request, db, doc_id)
     return _back(doc_id, note="removed" if removed else "not_removed")

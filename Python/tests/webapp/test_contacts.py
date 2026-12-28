@@ -182,6 +182,19 @@ def test_a_call_is_logged_and_removed_from_the_page(client, db):
         assert shown in _write(client, "log", **{"channel": "call", "date": "2026-09-08", "note": "x", **form})
 
 
+def test_the_list_follows_the_call_and_the_company_at_once(client, db):
+    def row():
+        return projection.contact_row(client.app.state.contacts.frame, "ann")
+
+    assert row()["needs_answer"] is True
+    page = _write(client, "log", channel="call", date="2026-09-08", note="Talked")
+    assert row()["needs_answer"] is False and row()["activity_at"].day == 8
+    _write(client, re.search(r'action="/contacts/ann/(log/[^"]+/remove)"', page)[1])
+    assert row()["needs_answer"] is True
+    _write(client, "identity", company="Lee Pathology", email1="ann@example.com", email2="")
+    assert row()["company"] == "Lee Pathology"
+
+
 def test_an_email_contact_has_no_message_box(client, db):
     seed_contact(db, "email.deb-00000", firstName="Deb", email1="deb@example.com")
     _mail(db, "mail.1", ["email.deb-00000"], sender=["email.deb-00000"])

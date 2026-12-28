@@ -23,7 +23,7 @@
   </label>
 {%- endmacro %}
 <form method="get" action="/contacts" class="filters">
-  <input type="search" name="q" value="{{ q }}" placeholder="name or headline">
+  <input type="search" name="q" value="{{ q }}" placeholder="name, company or headline">
   {{ choice("industry", "Industry") }}
   {{ choice("function", "Function") }}
   {{ choice("seniority", "Seniority") }}
@@ -41,24 +41,24 @@
 <p class="view-on"><strong>My Stars:</strong> contacts whose LinkedIn conversation is starred, as of the last press of My Stars. <a href="/contacts?{{ qs(link, view=None) }}">Show all contacts</a></p>
 {% endif %}
 {% if filters.view == "needs_answer" %}
-<p class="view-on"><strong>Need my answer:</strong> prospects, leads and contacts with no stage whose newest message is theirs, newest first. <a href="/contacts?{{ qs(link, view=None) }}">Show all contacts</a></p>
+<p class="view-on"><strong>Need my answer:</strong> prospects, leads and contacts with no stage who wrote last, on LinkedIn or by email, newest first. <a href="/contacts?{{ qs(link, view=None) }}">Show all contacts</a></p>
 {% endif %}
 <p class="muted">{{ total }} contact{{ "" if total == 1 else "s" }}, page {{ page }} of {{ pages }}</p>
 {% from "_sort.html" import th with context %}
 <div class="table-scroll">
 <table class="list" data-selected-key="contacts:selected">
   <thead><tr>
-    {{ th("name", "Name") }}<th></th>{{ th("industry", "Industry") }}{{ th("function", "Function") }}
+    {{ th("name", "Name") }}<th></th>{{ th("company", "Company") }}{{ th("industry", "Industry") }}{{ th("function", "Function") }}
     {{ th("seniority", "Seniority") }}{{ th("pipeline_stage", "Stage") }}{{ th("handling", "Handling") }}
     {{ th("sent_total", "Sent", "num") }}{{ th("replied_total", "Replied", "num") }}{{ th("connected_at", "Connected") }}
-    {{ th("last_sent_date", "Last sent") }}{{ th("last_reply_date", "Last reply") }}{{ th("headline", "Headline") }}
+    {{ th("last_sent_date", "LinkedIn last sent") }}{{ th("last_reply_date", "LinkedIn last reply") }}{{ th("headline", "Headline") }}
   </tr></thead>
   <tbody>
   {% for row in rows %}
     <tr data-row="{{ row.doc_id }}">
       <td><a href="/contacts/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name or row.doc_id }}</a></td>
       <td>{% set linkedin = profile_url(row.doc_id, row.profileUrl) %}{% if linkedin %}<a href="{{ linkedin }}" target="_blank" rel="noopener" title="Open on LinkedIn">in</a>{% endif %}</td>
-      <td>{{ row.industry or "" }}</td><td>{{ row.function or "" }}</td>
+      <td>{{ row.company or "" }}</td><td>{{ row.industry or "" }}</td><td>{{ row.function or "" }}</td>
       <td>{{ row.seniority or "" }}</td><td>{{ row.pipeline_stage or "" }}</td><td>{{ row.handling or "" }}</td>
       <td class="num">{{ row.sent_total if row.sent_total is not none else "" }}</td>
       <td class="num">{{ row.replied_total if row.replied_total is not none else "" }}</td>

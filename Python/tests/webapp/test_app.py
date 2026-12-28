@@ -82,6 +82,20 @@ def test_contacts_screen_lists_sorts_and_searches():
         assert "1 contact," in page.text
 
 
+def test_an_email_contact_is_in_the_list_and_found_by_company():
+    db = _db()
+    db.collection("analysis").document("email.deb-00000").set({
+        "firstName": "Deb", "lastName": "Roe", "company": "Acme Labs", "email1": "deb@acme.com", "pipeline_stage": "lead",
+    })
+    contacts = projection.Contacts(lambda: db)
+    contacts.rebuild()
+    with TestClient(_app(contacts)) as client:
+        assert "Deb Roe" in client.get("/contacts").text
+        page = client.get("/contacts", params={"q": "acme lab", "sort": "company"}).text
+        assert "1 contact," in page and "<td>Acme Labs</td>" in page and 'href="/contacts/email.deb-00000"' in page
+        assert "Open on LinkedIn" not in page and "deb@acme.com" not in page
+
+
 def test_contacts_screen_filters_and_its_links_keep_the_filters():
     with TestClient(_app()) as client:
         page = client.get("/contacts", params={"industry": "RCM"})

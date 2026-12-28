@@ -921,6 +921,14 @@ def test_a_logged_call_is_in_the_conversation():
     assert log(db, "ghost") is None
 
 
+def test_a_call_logged_today_is_stored_at_the_time_it_is_logged():
+    """At noon it could come before their message of this morning, or in the future."""
+    db = FakeFirestore()
+    seed_analysis(db, "a")
+    entry_id = log(db, day=date(2026, 9, 10))
+    assert db.collection("communications").document(entry_id).get().to_dict()["timestamp"] == NOW
+
+
 @pytest.mark.parametrize(("bad", "field"), [
     ({"channel": "email"}, "channel"), ({"day": date(2026, 9, 11)}, "date"), ({"note": " "}, "note"),
 ])
