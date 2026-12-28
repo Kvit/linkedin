@@ -5,7 +5,7 @@
 {% set base = "/suggested/" ~ record.doc_id|urlencode %}
 <div class="contact-head">
   <h1>{{ name }}</h1>
-  <a href="{{ record.profile_url or contact.profileUrl or 'https://www.linkedin.com/in/' ~ record.doc_id }}" target="_blank" rel="noopener">LinkedIn profile</a>
+  {% with link = profile_url(record.doc_id, record.profile_url or contact.profileUrl) %}{% if link %}<a href="{{ link }}" target="_blank" rel="noopener">LinkedIn profile</a>{% endif %}{% endwith %}
   <a href="/contacts/{{ record.doc_id|urlencode }}">Contact screen</a>
   {% if contact.headline %}<p class="headline">{{ contact.headline }}</p>{% endif %}
 </div>

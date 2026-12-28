@@ -254,3 +254,11 @@ def test_expand_writes_the_message_from_the_note_and_the_conversation(client, mo
     assert "At most 1200 characters" in config.system_instruction
 
     assert client.post("/contacts/ann/expand", json={"text": "  "}).json()["ok"] is False
+
+
+def test_an_email_contact_cannot_be_messaged_on_linkedin(client, db, linkedin, outreach):
+    seed_contact(db, "email.deb-00000", firstName="Deb", pipeline_stage="lead")
+    for action in ("send", "approve"):
+        response = client.post(f"/contacts/email.deb-00000/{action}", data={"text": TEXT, "token": TOKEN}, follow_redirects=False)
+        assert response.status_code == 200 and "not on LinkedIn" in response.text
+    assert linkedin.messaging.attempts == [] and queue.items_for_contact(db, "email.deb-00000") == [] and outreach == []

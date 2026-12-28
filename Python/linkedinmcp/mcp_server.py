@@ -99,6 +99,7 @@ import anyio
 from fastmcp import Context, FastMCP
 
 from lib import get_activity
+from lib.contacts import on_linkedin, profile_url
 from lib.unipile import errors as unipile_errors
 from lib.unipile.config import UnipileSettings
 
@@ -868,11 +869,11 @@ def _extracted_name(db, doc_id: str) -> dict:
     return {}
 
 
-def _contact_identity(doc_id: str, analysis: dict, extracted: dict) -> tuple[str | None, str]:
+def _contact_identity(doc_id: str, analysis: dict, extracted: dict) -> tuple[str | None, str | None]:
     """`(name, profile_url)` for a queue item, chosen the way `list_contacts`
     shows a contact: `firstName` and `lastName` from `analysis` when either
     is set, else `fullName` from `extracted`; `profileUrl`, else the slug's
-    public profile URL.
+    public profile URL, or `None` for a person who is not on LinkedIn.
 
     Reads those four fields and nothing else -- no date, nothing it would
     format and throw away -- and a field holding anything but a string counts
@@ -886,10 +887,12 @@ def _contact_identity(doc_id: str, analysis: dict, extracted: dict) -> tuple[str
     if not name:
         full_name = extracted.get("fullName")
         name = full_name if isinstance(full_name, str) and full_name else None
-    profile_url = analysis.get("profileUrl")
-    if not (isinstance(profile_url, str) and profile_url):
-        profile_url = f"https://www.linkedin.com/in/{doc_id}"
-    return name, profile_url
+    stored = analysis.get("profileUrl")
+    return name, profile_url(doc_id, stored if isinstance(stored, str) else None)
+
+
+#: Why a person with an `email.` id gets no LinkedIn message.
+NOT_ON_LINKEDIN = "This person is not on LinkedIn: write to them by email."
 
 
 def _not_queued(verdict: guards.Verdict) -> dict[str, Any]:
@@ -1049,6 +1052,8 @@ def _queue_agent_message(
     queue_id = queue.agent_id(doc_id, clock.local_date(now, settings.tz))
     if not (_usable_id(doc_id) and _usable_id(queue_id)):
         return _not_queued(guards.Verdict(False, "contact:not_found", "No contact has that doc_id."))
+    if not on_linkedin(doc_id):
+        return _not_queued(guards.Verdict(False, "not_on_linkedin", NOT_ON_LINKEDIN))
 
     db = clients.firestore_client()
     snapshot = db.collection(contacts.ANALYSIS_COLLECTION).document(doc_id).get()
@@ -1837,6 +1842,9 @@ def send_intro(
     checked, refusal = _checked_doc_ids(doc_ids)
     if refusal is not None:
         return refusal
+    away = [doc_id for doc_id in checked or [] if not on_linkedin(doc_id)]
+    if away:
+        return {"ok": False, "reason": "not_on_linkedin", "detail": NOT_ON_LINKEDIN, "doc_ids": away}
     return _launch(
         "send_intro",
         {

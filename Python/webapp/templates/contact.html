@@ -5,7 +5,7 @@
 {% set first_name = (contact.name or "").split(" ")[0] or "Them" %}
 <div class="contact-head">
   <h1>{{ contact.name or contact.doc_id }}</h1>
-  <a href="{{ contact.profile_url }}" target="_blank" rel="noopener">LinkedIn profile</a>
+  {% if contact.profile_url %}<a href="{{ contact.profile_url }}" target="_blank" rel="noopener">LinkedIn profile</a>{% endif %}
   {% if contact.headline %}<p class="headline">{{ contact.headline }}</p>{% endif %}
 </div>
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}

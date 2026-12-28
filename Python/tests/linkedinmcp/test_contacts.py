@@ -17,6 +17,7 @@ result under one query shape and not another.
 fields explicitly and then assert their absence from every returned key.
 """
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -749,6 +750,153 @@ def test_get_conversation_counts_each_channel():
     assert conversation["channels"] == {"linkedin": 1, "email": 2}
     assert "entries" not in conversation
     assert len(contacts.conversation(db, "a")["entries"]) == 3
+
+
+# --- people who are not on LinkedIn, and each person's details --------------------
+
+DEB = "email.debbie-fisher-neyhard-7f3a2"
+
+#: `analysis.tracker` as `tracker.read` stores it.
+TRACKER = {
+    "sheet_url": "https://claude.ai/sheet/1", "company": "Acme Pathology", "status": "Replied",
+    "next_step": "Send pricing", "follow_up_on": "2026-09-14", "emails": ["third@x.com"],
+}
+
+
+@pytest.mark.parametrize(("value", "address"), [
+    (" Ann.Lee@X.com ", "ann.lee@x.com"), ("mailto:ann@x.com", "ann@x.com"), ("a@x.com, b@x.com", None),
+    ("ann at x.com", None), ("ann", None), ("a@b@c.com", None), ("Ann <ann@x.com>", None), ("", None), (None, None),
+])
+def test_one_address_is_trimmed_and_lower_case(value, address):
+    assert contacts.clean_address(value) == address
+
+
+def test_add_person_creates_an_email_contact():
+    db = FakeFirestore()
+
+    doc_id = contacts.add_person(
+        db, name="Debbie Fisher-Neyhard", email="DFN@Acme.com", stage="lead", company="Acme Pathology",
+        classification={"industry": "Pathology"}, details={"follow_up_on": "2026-09-14"}, now=NOW,
+    )
+
+    assert re.fullmatch(r"email\.debbie-fisher-neyhard-[0-9a-f]{5}", doc_id)
+    stored = db.collection("analysis").document(doc_id).get().to_dict()
+    assert (stored["firstName"], stored["lastName"], stored["email1"]) == ("Debbie", "Fisher-Neyhard", "dfn@acme.com")
+    assert (stored["pipeline_stage"], stored["pipeline_reason"]) == ("lead", "set by hand")
+    assert stored["hand_set"] == ["industry", "pipeline_stage"]
+    assert (stored["company"], stored["follow_up_on"]) == ("Acme Pathology", "2026-09-14")
+
+
+@pytest.mark.parametrize("fields", [
+    {"email1": "Ann@X.com"}, {"email2": "ann@x.com"}, {"tracker": {**TRACKER, "emails": ["ann@x.com"]}, "tracker_read_at": NOW},
+])
+def test_add_person_refuses_an_address_already_on_a_contact(fields):
+    db = FakeFirestore()
+    seed_analysis(db, "ann", **fields)
+
+    with pytest.raises(contacts.AddressTaken) as error:
+        contacts.add_person(db, name="Ann Lee", email="ann@x.com", stage="lead", now=NOW)
+
+    assert error.value.doc_ids == ["ann"]
+    assert [document.id for document in db.collection("analysis").stream()] == ["ann"]
+
+
+@pytest.mark.parametrize(("changes", "field"), [
+    ({"stage": "maybe"}, "pipeline_stage"), ({"email": "ann"}, "email"), ({"name": "  "}, "name"),
+    ({"classification": {"industry": "Bakery"}}, "industry"), ({"details": {"follow_up_on": "14 Sep"}}, "follow_up_on"),
+])
+def test_a_bad_value_creates_nobody(changes, field):
+    db = FakeFirestore()
+
+    with pytest.raises(ValueError, match=f"^{field}$"):
+        contacts.add_person(db, **{"name": "Ann Lee", "email": "ann@x.com", "stage": "lead", "now": NOW, **changes})
+
+    assert list(db.collection("analysis").stream()) == []
+
+
+def test_details_are_set_and_cleared():
+    db = FakeFirestore()
+    seed_analysis(db, "a", firstName="Ann", next_step="Call")
+
+    contacts.update_details(db, "a", {"next_step": "", "follow_up_on": "2026-09-14", "notes": " Knows Bob\nLikes email "})
+
+    stored = db.collection("analysis").document("a").get().to_dict()
+    assert stored == {
+        "firstName": "Ann", "next_step": None, "follow_up_on": "2026-09-14", "notes": "Knows Bob\nLikes email",
+    }
+    assert contacts.follow_up(stored)["source"] == "app"
+    assert contacts.follow_up({"firstName": "Ann"})["source"] is None
+    assert contacts.update_details(db, "ghost", {"notes": "x"}) is None
+
+
+@pytest.mark.parametrize("day", ["2026-9-4", "20260904", "2026-02-30", "tomorrow"])
+def test_a_bad_date_changes_nothing(day):
+    db = FakeFirestore()
+    seed_analysis(db, "a", notes="old")
+
+    with pytest.raises(ValueError, match="^follow_up_on$"):
+        contacts.update_details(db, "a", {"notes": "new", "follow_up_on": day})
+
+    assert db.collection("analysis").document("a").get().to_dict() == {"notes": "old"}
+
+
+def test_the_trackers_step_wins_and_is_not_edited_here():
+    db = FakeFirestore()
+    seed_analysis(db, "a", next_step="Old step", tracker=TRACKER, tracker_read_at=NOW)
+
+    found = contacts.follow_up(db.collection("analysis").document("a").get().to_dict())
+    assert found == {
+        "next_step": "Send pricing", "follow_up_on": "2026-09-14", "source": "tracker", "status": "Replied",
+        "read_at": NOW, "sheet_url": "https://claude.ai/sheet/1",
+    }
+    with pytest.raises(contacts.InTracker) as error:
+        contacts.update_details(db, "a", {"next_step": "Mine", "notes": "x"})
+    assert error.value.sheet_url == "https://claude.ai/sheet/1"
+    assert "notes" not in db.collection("analysis").document("a").get().to_dict()
+
+    contacts.update_details(db, "a", {"notes": "x", "company": "Acme"})
+    assert contacts.get_contact(db, SETTINGS, "a")["notes"] == "x"
+
+
+def test_a_contact_shows_their_company_and_next_step():
+    db = FakeFirestore()
+    seed_analysis(
+        db, "a", pipeline_stage="lead", company="Acme", notes="Knows Bob", tracker=TRACKER, tracker_read_at=NOW,
+    )
+
+    [row] = contacts.list_contacts(db, SETTINGS, NOW, stage="lead")
+    contact = contacts.get_contact(db, SETTINGS, "a")
+
+    for shown in (row, contact):
+        assert (shown["company"], shown["next_step"], shown["follow_up_on"]) == ("Acme", "Send pricing", "2026-09-14")
+    assert (contact["notes"], contact["follow_up_source"], contact["tracker_status"]) == ("Knows Bob", "tracker", "Replied")
+    assert contact["tracker_read_at"] == "2026-09-10T17:30:00+05:30"
+
+
+def test_no_row_holds_an_address_or_the_tracker_copy():
+    db = FakeFirestore()
+    seed_analysis(db, DEB, pipeline_stage="lead", email1="deb@x.com", tracker=TRACKER, tracker_read_at=NOW)
+
+    rows = [*contacts.list_contacts(db, SETTINGS, NOW, stage="lead"), contacts.get_contact(db, SETTINGS, DEB)]
+
+    assert "@" not in repr(rows) and not [row for row in rows if "tracker" in row]
+
+
+def test_an_email_contact_has_no_linkedin_link():
+    db = FakeFirestore()
+    seed_analysis(db, DEB, pipeline_stage="lead")
+
+    assert contacts.list_contacts(db, SETTINGS, NOW, stage="lead")[0]["profile_url"] is None
+    assert contacts.get_contact(db, SETTINGS, DEB)["profile_url"] is None
+
+
+def test_needs_touch_stays_the_linkedin_rule():
+    db = FakeFirestore()
+    seed_analysis(db, DEB, pipeline_stage="prospect")
+    seed_mail(db, "mail.1", [DEB], is_sender=1, at=NOW - timedelta(days=60))
+
+    assert contacts.list_contacts(db, SETTINGS, NOW, needs_touch=True) == []
+    assert [row["doc_id"] for row in contacts.list_contacts(db, SETTINGS, NOW, stage="prospect")] == [DEB]
 
 
 # --- list_contacts(opened_document=...): who opened a document -------------------

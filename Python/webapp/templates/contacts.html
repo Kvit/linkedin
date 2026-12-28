@@ -57,7 +57,7 @@
   {% for row in rows %}
     <tr data-row="{{ row.doc_id }}">
       <td><a href="/contacts/{{ row.doc_id|urlencode }}" target="_blank">{{ row.name or row.doc_id }}</a></td>
-      <td><a href="{{ row.profileUrl or 'https://www.linkedin.com/in/' ~ row.doc_id }}" target="_blank" rel="noopener" title="Open on LinkedIn">in</a></td>
+      <td>{% set linkedin = profile_url(row.doc_id, row.profileUrl) %}{% if linkedin %}<a href="{{ linkedin }}" target="_blank" rel="noopener" title="Open on LinkedIn">in</a>{% endif %}</td>
       <td>{{ row.industry or "" }}</td><td>{{ row.function or "" }}</td>
       <td>{{ row.seniority or "" }}</td><td>{{ row.pipeline_stage or "" }}</td><td>{{ row.handling or "" }}</td>
       <td class="num">{{ row.sent_total if row.sent_total is not none else "" }}</td>

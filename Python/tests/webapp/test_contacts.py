@@ -157,3 +157,14 @@ def test_the_list_opens_a_contact_in_a_new_tab_and_its_row_can_stay_marked(clien
     assert '<a href="/contacts/ann" target="_blank">' in page
     assert '<tr data-row="ann">' in page and 'data-selected-key="contacts:selected"' in page
     assert '<script src="/static/selected-row.js"></script>' in page
+
+
+def test_an_email_contact_has_no_linkedin_link_on_any_page(client, db):
+    seed_contact(db, "email.deb-00000", firstName="Deb", lastName="Lee", pipeline_stage="lead")
+    seed_item(db, "agent:email.deb-00000:x", "email.deb-00000", now=NOW, kind="reply", text="old")
+    client.app.state.contacts.rebuild()
+    for path in ("/contacts/email.deb-00000", "/suggested/email.deb-00000", "/contacts?q=Deb"):
+        page = client.get(path)
+        assert page.status_code == 200 and "Deb" in page.text
+        assert "linkedin.com" not in page.text
+    assert "https://www.linkedin.com/in/ann" in client.get("/contacts?q=Ann").text

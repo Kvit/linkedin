@@ -4,13 +4,18 @@ shared here so `list_contacts`, `get_contact` and `mcp_server.py`'s tool
 wrappers never build a contact's shape three slightly different ways.
 
 Every returned dict is built as an explicit whitelist, never `{**data,
-...}`: `analysis` carries `email1` and friends, `extracted` carries `email`
-and `phoneNumbers`, and this module's whole job is to make sure neither ever
-reaches a caller. `summary` -- up to 35 KB on `analysis` -- is truncated by
-`get_contact` unless `full=True`, and `list_contacts` never asks Firestore
-for it at all (its `.select([...])` never names it). The one exception is
-`recipients`: it returns the email address of the contacts its caller names,
-for `create_document_links` to hand to the mail connector.
+...}`: `analysis` carries `email1`, `email2` and the tracker copy's
+addresses, `extracted` carries `email` and `phoneNumbers`, and none may reach
+an MCP caller. The readers that do return addresses are `recipients`, for
+`create_document_links`; `addresses`, `with_addresses` and `address_book`,
+for `emails.py`, `tracker.py` and the contact page. `summary` -- up to 35 KB
+on `analysis` -- is truncated by `get_contact` unless `full=True`, and
+`list_contacts` never asks Firestore for it at all (its `.select([...])`
+never names it).
+
+A contact is created here by `add_person` only, for a person who is not on
+LinkedIn (`lib.contacts.on_linkedin`). Every other write merges onto an
+existing document.
 
 `db` is always an explicit parameter and `now` is always passed in rather
 than read from the wall clock (contract §0). Every query is single-field --
@@ -28,11 +33,14 @@ even though neither is actually heavy on its own.
 """
 
 import itertools
+import re
+import secrets
+import unicodedata
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from lib.contacts import activity_key, headline
+from lib.contacts import EMAIL_ID_PREFIX, activity_key, headline, on_linkedin, profile_url
 from linkedinmcp import documents, fetch_queue, queue
 
 ANALYSIS_COLLECTION = "analysis"
@@ -62,7 +70,7 @@ REPORT_COLUMNS = (
 
 REPORT_MAX_ROWS = 500
 
-#: The email fields `analysis` holds. Only `recipients` reads them.
+#: The email fields `analysis` holds. A person's third address is in the tracker copy.
 EMAIL_FIELDS = ("email1", "email2")
 
 #: The most values one Firestore `in` filter takes.
@@ -81,6 +89,7 @@ _ROW_FIELDS = (
     "firstName", "lastName", "industry", "function", "seniority",
     "pipeline_stage", "pipeline_reason", "sent_total", "replied_total",
     "last_sent_date", "last_reply_date", "handling", "profileUrl", "linkedin_starred",
+    "company", "next_step", "follow_up_on", "tracker",
 )
 
 #: What `list_contacts` asks `extracted` for: `fullName` (`_name`) and both
@@ -133,7 +142,9 @@ def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
     """The shape `list_contacts` returns per contact, and the base every
     `get_contact` row extends with a few more keys. `starred: true` is added
     only for a contact whose LinkedIn conversation is starred (`stars.py`).
+    `next_step` and `follow_up_on` are the tracker's for a person in it.
     """
+    step = follow_up(analysis)
     row = {
         "doc_id": doc_id,
         "name": _name(analysis, extracted),
@@ -148,7 +159,10 @@ def _row(doc_id: str, analysis: dict, extracted: dict, tz: str) -> dict:
         "last_sent_date": _iso_local(analysis.get("last_sent_date"), tz),
         "last_reply_date": _iso_local(analysis.get("last_reply_date"), tz),
         "handling": analysis.get("handling"),
-        "profile_url": analysis.get("profileUrl") or f"https://www.linkedin.com/in/{doc_id}",
+        "profile_url": profile_url(doc_id, analysis.get("profileUrl")),
+        "company": analysis.get("company"),
+        "next_step": step["next_step"],
+        "follow_up_on": step["follow_up_on"],
     }
     if analysis.get("linkedin_starred") is True:
         row["starred"] = True
@@ -548,6 +562,7 @@ def get_contact(db, settings, doc_id: str, *, full: bool = False) -> dict | None
     extracted = extracted_snapshot.to_dict() or {} if extracted_snapshot.exists else {}
 
     row = _row(doc_id, analysis, extracted, settings.tz)
+    step = follow_up(analysis)
 
     summary = analysis.get("summary") or ""
     truncated = not full and len(summary) > 4000
@@ -574,6 +589,10 @@ def get_contact(db, settings, doc_id: str, *, full: bool = False) -> dict | None
             "summary": summary,
             "summary_truncated": truncated,
             "queue": queue_rows,
+            "notes": analysis.get("notes"),
+            "follow_up_source": step["source"],
+            "tracker_status": step["status"],
+            "tracker_read_at": _iso_local(step["read_at"], settings.tz),
         }
     )
     return row
@@ -633,8 +652,7 @@ def contact_names(db, doc_ids: list[str]) -> dict[str, str | None]:
 def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
     """`{doc_id: {"name", "first_name", "email"}}` of the contacts that exist.
 
-    The only reader here that returns an email address: the first non-empty
-    of `EMAIL_FIELDS`, else `None`.
+    `email` is the first non-empty of `EMAIL_FIELDS`, else `None`.
     """
     analysis = _fields_by_id(db, ANALYSIS_COLLECTION, doc_ids, ["firstName", "lastName", *EMAIL_FIELDS])
     names = _named(db, analysis)
@@ -645,6 +663,158 @@ def recipients(db, doc_ids: list[str]) -> dict[str, dict]:
         email = next((str(data[field]).strip() for field in EMAIL_FIELDS if str(data.get(field) or "").strip()), None)
         found[doc_id] = {"name": name, "first_name": first, "email": email}
     return found
+
+
+# --- addresses -------------------------------------------------------------------
+
+
+def clean_address(value: str | None) -> str | None:
+    """One email address, trimmed and in lower case, or `None` when `value` is not one."""
+    address = (value or "").strip().lower().removeprefix("mailto:").strip()
+    return address if re.fullmatch(r"[^\s,;<>@\"]+@[^\s,;<>@\"]+", address) else None
+
+
+def addresses(analysis: dict) -> set[str]:
+    """Every address of one person: `EMAIL_FIELDS` and the tracker copy's."""
+    tracker = analysis.get("tracker") or {}
+    listed = [*(analysis.get(field) for field in EMAIL_FIELDS), *(tracker.get("emails") or [])]
+    return {address for value in listed if (address := clean_address(value))}
+
+
+def with_addresses(db, fields: tuple[str, ...] = ()) -> dict[str, dict]:
+    """The contacts that have an address, `{doc_id: analysis}`, read with
+    `fields` too. Three queries that return those contacts only, about a
+    hundred, not the 30,000 of `analysis`."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    collection = db.collection(ANALYSIS_COLLECTION)
+    filters = [FieldFilter(field, ">", "") for field in EMAIL_FIELDS]
+    filters.append(FieldFilter("tracker_read_at", ">", datetime(1970, 1, 1, tzinfo=UTC)))
+    found = {}
+    for one in filters:
+        for snapshot in collection.where(filter=one).select([*EMAIL_FIELDS, "tracker", *fields]).stream():
+            found[snapshot.id] = snapshot.to_dict() or {}
+    return {doc_id: data for doc_id, data in found.items() if addresses(data)}
+
+
+def address_book(db) -> dict[str, set[str]]:
+    """Every known address and the contacts who have it."""
+    book: dict[str, set[str]] = {}
+    for doc_id, data in with_addresses(db).items():
+        for address in addresses(data):
+            book.setdefault(address, set()).add(doc_id)
+    return book
+
+
+# --- next step, notes and company --------------------------------------------------
+
+#: What `update_details` writes: free text, except `follow_up_on`, a local date.
+DETAIL_FIELDS = ("next_step", "follow_up_on", "notes", "company")
+
+#: The two details the tracker owns for a person who is in it.
+TRACKER_FIELDS = ("next_step", "follow_up_on")
+
+
+class InTracker(ValueError):
+    """The person's next step and date are edited in the tracker Sheet."""
+
+    def __init__(self, sheet_url: str | None):
+        super().__init__("in_tracker")
+        self.sheet_url = sheet_url
+
+
+class AddressTaken(ValueError):
+    """A contact already has the address."""
+
+    def __init__(self, doc_ids: list[str]):
+        super().__init__("address_taken")
+        self.doc_ids = doc_ids
+
+
+def follow_up(analysis: dict) -> dict:
+    """What to do next and when: the tracker's for a person in it, else what
+    was set here. `source` says which, `None` when there is neither."""
+    tracker = analysis.get("tracker")
+    if tracker:
+        return {
+            "next_step": tracker.get("next_step"), "follow_up_on": tracker.get("follow_up_on"), "source": "tracker",
+            "status": tracker.get("status"), "read_at": analysis.get("tracker_read_at"), "sheet_url": tracker.get("sheet_url"),
+        }
+    step, day = analysis.get("next_step"), analysis.get("follow_up_on")
+    return {
+        "next_step": step, "follow_up_on": day, "source": "app" if step or day else None,
+        "status": None, "read_at": None, "sheet_url": None,
+    }
+
+
+def clean_day(value: str | None) -> str | None:
+    """`value` as `YYYY-MM-DD`, `None` when it is empty. Raises `ValueError` for anything else."""
+    value = (value or "").strip()
+    if value and date.fromisoformat(value).isoformat() != value:
+        raise ValueError(value)
+    return value or None
+
+
+def clean_details(values: dict[str, str]) -> dict[str, str | None]:
+    """`values` as they are stored, an empty one as `None`. Raises
+    `ValueError` naming the field that is unknown or holds a bad date."""
+    update = {}
+    for name, value in values.items():
+        if name not in DETAIL_FIELDS:
+            raise ValueError(name)
+        try:
+            update[name] = clean_day(value) if name == "follow_up_on" else (value or "").strip() or None
+        except ValueError:
+            raise ValueError(name) from None
+    return update
+
+
+def update_details(db, doc_id: str, values: dict[str, str]) -> dict | None:
+    """Write some of `DETAIL_FIELDS`; `""` clears one. Returns what was
+    written, or `None` when there is no such contact. Raises `ValueError`
+    (`clean_details`), or `InTracker` for a step or a date the tracker owns,
+    before any write."""
+    update = clean_details(values)
+    reference = db.collection(ANALYSIS_COLLECTION).document(doc_id)
+    snapshot = reference.get()
+    if not snapshot.exists:
+        return None
+    tracker = (snapshot.to_dict() or {}).get("tracker")
+    if tracker and any(name in update for name in TRACKER_FIELDS):
+        raise InTracker(tracker.get("sheet_url"))
+    reference.set(update, merge=True)
+    return update
+
+
+def add_person(
+    db, *, name: str, email: str, stage: str, company: str = "", classification: dict[str, str] | None = None,
+    details: dict[str, str] | None = None, now: datetime,
+) -> str:
+    """Create a contact who is not on LinkedIn and return their id,
+    `email.<name>-<5 characters>`. The only place a contact is created by
+    hand. `stage` and `classification` count as set by hand. Raises
+    `ValueError` naming a bad field, or `AddressTaken`, before any write."""
+    first, _, last = " ".join(name.split()).partition(" ")
+    address = clean_address(email)
+    if not first:
+        raise ValueError("name")
+    if address is None:
+        raise ValueError("email")
+    values = {**(classification or {}), "pipeline_stage": stage}
+    check_fields(values)
+    extra = clean_details({"company": company, **(details or {})})
+    taken = address_book(db).get(address)
+    if taken:
+        raise AddressTaken(sorted(taken))
+
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or "person"
+    doc_id = f"{EMAIL_ID_PREFIX}{slug}-{secrets.token_hex(3)[:5]}"
+    db.collection(ANALYSIS_COLLECTION).document(doc_id).create(
+        {"firstName": first, "lastName": last, "email1": address, **extra}
+    )
+    update_fields(db, doc_id, values, now)
+    return doc_id
 
 
 # --- fields a person sets ------------------------------------------------------
@@ -671,6 +841,14 @@ def field_values() -> dict[str, tuple[str, ...]]:
     }
 
 
+def check_fields(values: dict[str, str]) -> None:
+    """Raises `ValueError` naming the first field or value outside `field_values`."""
+    allowed = field_values()
+    for name, value in values.items():
+        if name not in allowed or value not in allowed[name]:
+            raise ValueError(name)
+
+
 def update_fields(db, doc_id: str, values: dict[str, str], now: datetime) -> dict | None:
     """Write `values` (field -> value) to `analysis/{doc_id}` as a person
     setting them by hand -- the contacts webapp's dropdowns and the
@@ -691,16 +869,13 @@ def update_fields(db, doc_id: str, values: dict[str, str], now: datetime) -> dic
     """
     from google.cloud import firestore
 
-    allowed = field_values()
-    for name, value in values.items():
-        if name not in allowed or value not in allowed[name]:
-            raise ValueError(name)
+    check_fields(values)
     reference = db.collection(ANALYSIS_COLLECTION).document(doc_id)
     snapshot = reference.get()
     if not snapshot.exists:
         return None
 
-    ordered = {name: values[name] for name in allowed if name in values}
+    ordered = {name: values[name] for name in field_values() if name in values}
     update: dict = {}
     if "handling" in ordered:
         update["handling"] = None if ordered["handling"] == "none" else ordered["handling"]

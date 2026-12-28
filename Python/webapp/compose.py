@@ -48,6 +48,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 import pipeline
+from lib.contacts import on_linkedin
 from lib.unipile import errors as unipile_errors
 from linkedinmcp import clients, clock, contacts as reads, decisions, guards, jobs, queue, state as runtime_state
 from linkedinmcp.mcp_server import _newest_chat_id
@@ -354,6 +355,8 @@ def check(
     snapshot = db.collection(ANALYSIS_COLLECTION).document(doc_id).get()
     if not snapshot.exists:
         raise HTTPException(status_code=404, detail="No such contact.")
+    if not on_linkedin(doc_id):
+        return _refused("contact:not_on_linkedin", "They are not on LinkedIn: write to them by email.")
     contact = snapshot.to_dict() or {}
     if (contact.get("handling") or "").strip().lower() == "exclude":
         return _refused("contact:excluded", "Their handling is exclude: change it to send them a message.")

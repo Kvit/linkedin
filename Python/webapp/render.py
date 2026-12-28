@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
+from lib.contacts import profile_url
 from webapp import projection
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -46,6 +47,7 @@ def qs(params: dict, **changes) -> str:
 
 
 templates.env.globals["qs"] = qs
+templates.env.globals["profile_url"] = profile_url
 
 
 def page_context(request: Request, **extra) -> dict:

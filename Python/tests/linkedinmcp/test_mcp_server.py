@@ -1813,6 +1813,28 @@ async def test_update_contact_on_a_missing_contact_creates_no_document(write_db)
     assert payload == {"ok": False, "reason": "not_found"} and stored(write_db, "analysis", "ghost") is None
 
 
+# --- people who are not on LinkedIn ------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_an_email_contact_cannot_get_a_linkedin_message(write_db):
+    seed_prospect(write_db, "email.deb-00000")
+    before = store_snapshot(write_db)
+
+    for tool in ("send_reply", "send_follow_up"):
+        payload = await call_tool(tool, {"doc_id": "email.deb-00000", "text": "Hello"})
+        assert (payload["queued"], payload["reason"]) == (False, "not_on_linkedin")
+    intro = await call_tool("send_intro", {"doc_ids": ["ann", "email.deb-00000"], "dry_run": False})
+
+    assert (intro["ok"], intro["reason"], intro["doc_ids"]) == (False, "not_on_linkedin", ["email.deb-00000"])
+    assert store_snapshot(write_db) == before
+
+
+def test_an_email_contacts_identity_has_no_linkedin_link():
+    assert mcp_server._contact_identity("email.deb-00000", {"firstName": "Deb"}, {}) == ("Deb", None)
+    assert mcp_server._contact_identity("ann", {}, {})[1] == "https://www.linkedin.com/in/ann"
+
+
 # --- process steps and get_job (MCP v2) -------------------------------------------
 
 
