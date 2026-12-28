@@ -348,9 +348,13 @@ assertion itself as well: its signature, the audience
 the issuer, and the email. Anyone else gets a Google "access denied" page or a
 403.
 
-**Running now:** `v1.6.1`, revision `linkedin-contacts-00019-cs6`, deployed
-2026-12-28 19:49 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`:
-the Unipile account is chosen by its type, `LINKEDIN` (commit 662e7be). Its
+**Running now:** `v1.7.0`, revision `linkedin-contacts-00020-wzg`, deployed
+2026-12-28 21:09 (UTC) at `https://linkedin-contacts-5czydyxqoa-uc.a.run.app`,
+from commit 703d5ef: Need my answer lists who waits for something, with
+**Dismiss**; Expand and Rework with AI on `gemini-4-neon`; and one conversation
+per person (email, calls and meetings, next step, addresses, company column).
+Before it, `v1.6.1`, revision `linkedin-contacts-00019-cs6`, 2026-12-28 19:49
+(UTC): the Unipile account is chosen by its type, `LINKEDIN` (commit 662e7be). Its
 application startup took 22 seconds. Before it, `v1.6.0`, revision
 `linkedin-contacts-00018-ph4`, 2026-12-08 17:33 (UTC):
 queued messages on the Suggested screen (Both / Drafts / Queue, the Queued
